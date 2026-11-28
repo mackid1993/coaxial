@@ -83,6 +83,17 @@ cleanly, and send it all through the VPN. It is a proxy, not a player.
     new test bites by breaking the rule it guards in a scratch copy. The six real-clip replays skip in
     CI: run them by hand (`COAXIAL_REPLAY_CLIPS`, `COAXIAL_REPLAY_TS`, `COAXIAL_REPLAY_EPISODE`) after
     any change to the live path or the clock code. Fix every known bug before shipping, not after.
+17. **A freeze is made to happen on a screen before any code is changed for it.** Reading logs and code
+    for a rare freeze produced one wrong fix after another. Force the condition on a stand-in provider
+    with the real player engine, in a window someone can watch, on the code as it is; only a change
+    that turns that same run from frozen to playing is a fix, and its test must fail with the change
+    switched off. Then check on the real device: a bench player and the app on a device can take
+    different paths (reload pace, format, recovery), and a run on the wrong path proves nothing. Read
+    from the log which format the device really asked for before trusting what it showed.
+18. **One change per push to the live path, on top of what works.** When a fix is known, lay only that
+    on the code that is running; do not take the chance to remove or rewrite what stands next to it. A
+    bench must leave the relay's own reads their own address, as a real system does: one that stamps
+    every request with the player's address applies player rules to the relay itself.
 
 ## Incident log
 
@@ -304,6 +315,33 @@ Dates are November 2026. "Commit" is in this repository unless the entry says ot
 - A network switch near one TV slowed down every few days (300 ms pings); a scheduled power cycle fixed
   it. Ping the player first when everything is slow. Also incidents 9 and 12 (client side), late-night
   slow provider servers and catch-up files with clock jumps, both identical with bare credentials.
+
+### 23. A live HLS player froze for good in an ordinary pause (Nov 28)
+- **Seen:** three times in weeks, at random, always on live HLS and never on MPEG-TS: the picture stopped and
+  the app stayed frozen until it was closed. Nothing failed in the log: every request was answered, at once.
+- **Cause, as far as it was proven:** not a wrong answer from Coaxial. A live playlist moves in lumps and can
+  stand still 12 to 15 s on 4 s pieces. One player engine counts reloads that bring nothing new, asked half a
+  piece length apart, and gives the stream up at the seventh (about 12.5 s), then opens the channel again. Where
+  the stream changed inside that reopen (the sound going from 5.1 to stereo at a break) it takes the reopened
+  stream for another one, stops and hands the session to its app. The log of the freeze showed exactly that
+  request pattern: seven unchanged reloads in 12.6 s, a new tune, two pieces, silence.
+- **How it was found:** by forcing it. A stand-in provider (lumps on a 6.2 s tick, one forced 14 to 15 s
+  standstill right after the audio changed) froze that engine on demand, through Coaxial, through the old
+  Python stack and straight at the stand-in alike. The margin is one reload: six plays on, seven freezes, so the
+  same run survives or freezes with its start shifted by a second.
+- **What was done:** `fc09060`: a reload that would hand a device the live playlist it already has waits
+  `unchangedWait` (1 s), asks the provider once more and passes that answer on. The count then takes about 19 s
+  to run out. Per device; a playlist with something new is answered at once; the relay's own reader is never
+  made to wait; no video is held. Tests: `hls_unchanged_reload_test.go`; with the wait switched off,
+  `TestCountingPlayerRidesOutAnOrdinaryPause` fails in its 14 s and 15.4 s cases.
+- **What is not known:** whether this is what froze the device that was watched. On that device, after an
+  update of its app the same day, the forced standstill no longer froze it on the old code: it reloaded every
+  4 s, not every 2 s, and never gave up. The wait is a shield for players that count, not a repair of Coaxial.
+- **Went wrong on the way:** a first push (`ab6d1d5`) also took out the session renewal of incident 22 and
+  rewrote its tests; its build failed and it was undone in full. A bench that stamped every request with the
+  player's address applied the wait to the relay's own reader and made the HLS-to-MPEG-TS conversion look
+  broken. A test channel handed to a real app was played as MPEG-TS, because the app chose the format.
+- **Lesson:** rules 17 and 18.
 
 ## Common threads of buffering
 
