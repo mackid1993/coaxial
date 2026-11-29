@@ -28,18 +28,19 @@ What it does:
 - **Your provider login stays private.** Players only ever see the login you chose for them.
 - **Set up in a web page.** No files to edit, and a status page that shows what is playing and where the VPN comes out.
 
-## MPEG-TS is the recommended format
+## Use MPEG-TS. HLS is unsupported
 
-Set each provider's `Live format` to **MPEG-TS**, and set your players to MPEG-TS too. It is the format Coaxial is
-built around and the one that gets the most care: a live channel is one plain stream from the provider, shared by
-every device on it.
+Coaxial is built and tested for **MPEG-TS**. Set each provider's `Live format` to MPEG-TS and your players to match.
+A live channel is then one plain stream from the provider, shared by every device on it. Nearly every provider
+offers it.
 
-**HLS is there for when you need it**, for a provider that serves HLS better or a player that insists on it. It
-works, and devices on a channel still share one session at the provider, but treat it as the fallback. Not
-everything behaves the same on it:
+**HLS is unsupported.** It remains as a courtesy for the rare provider or player that offers nothing else, and it
+comes as it is. Choose it only when you have no alternative. If it stalls, freezes or will not play, there is
+nothing to fix on Coaxial's side, and reports about it will not be worked on: the remedy is MPEG-TS. If you use it
+anyway, expect this:
 
-- Coaxial hands on the provider's playlists and video pieces as they are, so how smoothly it plays is up to the
-  provider and the player.
+- Coaxial passes the provider's playlists and video pieces along exactly as they come, so how it plays is up to
+  the provider and the player.
 - Each device downloads the video pieces for itself. Only the session at the provider is shared.
 - A recorder or player that asks an HLS provider for MPEG-TS gets it a few seconds at a time, as each piece arrives.
 - Keep all the devices on a provider in the format it is set to. A player that asks a MPEG-TS provider for HLS is
@@ -164,7 +165,7 @@ so, and warns that finishing setup replaces the file. **Settings** has:
   does not save and tells you to add a `PORT_n` line for it to `.env`. Ports are tried again after a save.
   Each provider needs `Connections you bought`: how many connections your plan allows. Coaxial never opens more than
   this, and the page does not save a provider without it. `Live format` is MPEG-TS unless you change it; choosing
-  HLS asks first (see [MPEG-TS is the recommended format](#mpeg-ts-is-the-recommended-format)). Each provider also
+  HLS asks first (see [Use MPEG-TS. HLS is unsupported](#use-mpeg-ts-hls-is-unsupported)). Each provider also
   has `Advanced options`, closed until you open it (see below).
 - **VPN.** The service and the connection type. WireGuard takes a private key and addresses. OpenVPN takes a username
   and a password. Then where to connect: countries, cities, regions, servers by hostname and servers by name. All of
@@ -209,7 +210,7 @@ restart the container. If the file is missing at start, Coaxial writes `settings
 | `player` | The login you type into every player. Letters, digits, `-` and `_` only. The username cannot be `live`, `movie`, `series` or `timeshift`. |
 | `providers` | One entry per provider: a name, its address (`http://name` or `https://name`, optionally `:port`, with nothing after it), the login it gave you, the port your players use for it, and `live_tv`. A name is up to 40 letters, digits, spaces, `-`, `.` or `_`, starts with a letter or digit, and is not used by another provider. The provider's username and password cannot contain `/` or a line break. Ports 53, 8000 and 9999 and the web page's port cannot be used. |
 | `connections` | How many connections you bought from this provider: a whole number from 1 to 999. Coaxial never opens more than this (see `stay_under_limit`) and never asks the provider for it. The page does not save a provider without it. A provider without it still runs, but no limit is kept and Status asks you to enter it. An older file with `connections` under `advanced` has it moved here (0 there meant no limit, and turns `stay_under_limit` off). |
-| `live_tv` | `ts` if your players watch live TV as MPEG-TS, which is recommended, or `hls` if they use HLS. |
+| `live_tv` | `ts`: your players watch live TV as MPEG-TS. Use this. `hls` is for a provider or player that offers nothing else, and is unsupported. |
 | `advanced` | Options some providers need, all off but `stay_under_limit`. Left out, the defaults apply. See [Advanced options](#advanced-options-per-provider). |
 | `ui.port` | The port of the web page and of the health check. If left out, `UI_PORT` from `.env` (8195 if that is not set either). If you change it, change `UI_PORT` in `.env` to match. |
 | `ui.log_level` | How much goes into the log: `everything`, `detailed` (also when left out), `normal` or `quiet`. See [The log](#the-log). |

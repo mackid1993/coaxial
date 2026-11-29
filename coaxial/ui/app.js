@@ -201,14 +201,15 @@
   // ask: a question in the page's own style, in place of the browser's box. title, a few short lines, the main
   // button's words, and a warning line if there is one. Resolves true only for the main button; Escape, Cancel
   // and a click outside the panel all mean no. The keyboard starts in the panel and goes back to "from" after.
-  function ask(title, lines, yes, warn, from) {
+  function ask(title, lines, yes, warn, from, unwise) {
     return new Promise(function (resolve) {
-      var no = h('button', { type: 'button', class: 'btn ghost', text: 'Cancel' });
-      var ok = h('button', { type: 'button', class: 'btn primary', text: yes });
+      // unwise: the words for saying no. Then no is the main button and yes the quiet, red one.
+      var no = h('button', { type: 'button', class: unwise ? 'btn primary' : 'btn ghost', text: unwise || 'Cancel' });
+      var ok = h('button', { type: 'button', class: unwise ? 'btn danger' : 'btn primary', text: yes });
       var box = h('div', { class: 'ask card', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
         h('h3', { class: 'ask-title', text: title }),
         lines.map(function (t) { return h('p', { class: 'ask-line', text: t }); }),
-        warn ? h('p', { class: 'ask-warn', text: warn }) : null,
+        warn ? h('p', { class: unwise ? 'ask-warn bad' : 'ask-warn', text: warn }) : null,
         h('div', { class: 'ask-btns' }, no, ok));
       var back = h('div', { class: 'ask-back' }, box);
       function done(answer) {
@@ -229,7 +230,7 @@
       back.addEventListener('mousedown', function (e) { if (e.target === back) done(false); });
       document.addEventListener('keydown', key, true);
       document.body.appendChild(back);
-      ok.focus();
+      (unwise ? no : ok).focus();
     });
   }
 
@@ -673,14 +674,17 @@
   function segmented(o) {
     var name = 's' + (++uid), labelId = name + '-l';
     var group = h('div', { class: 'seg', role: 'radiogroup', 'aria-labelledby': labelId });
-    var cur = o.value, radios = {};
+    var cur = o.value, radios = {}, tones = {}, field;
+    function toned() { if (field) field.setAttribute('data-tone', tones[cur] || ''); }
     o.options.forEach(function (opt) {
+      tones[opt[0]] = opt[2] || '';
+      if (opt[2]) group.classList.add('toned');
       var radio = h('input', { type: 'radio', name: name, value: opt[0] });
       radio.checked = o.value === opt[0];
       radios[opt[0]] = radio;
       radio.addEventListener('change', function () {
         if (!radio.checked) return;
-        function take() { cur = opt[0]; o.set(opt[0]); touched(o.path); }
+        function take() { cur = opt[0]; o.set(opt[0]); touched(o.path); toned(); }
         if (!o.before) { take(); return; }
         // (o.before asks first: a no puts the choice back where it was)
         o.before(opt[0], radio).then(function (yes) {
@@ -689,11 +693,15 @@
           else radio.checked = false;
         });
       });
-      group.appendChild(h('label', null, radio, h('span', { text: opt[1] })));
+      group.appendChild(h('label', null, radio, opt[2]
+        ? h('span', { 'data-tone': opt[2] }, opt[1], h('em', { class: 'seg-tag', text: opt[3] || '' }))
+        : h('span', { text: opt[1] })));
     });
-    return h('div', { class: 'field', 'data-path': o.path },
+    field = h('div', { class: 'field', 'data-path': o.path },
       h('span', { class: 'label', id: labelId, text: o.label }), group,
       h('p', { class: 'msg' }, o.hint ? h('span', { class: 'hint', text: o.hint }) : null, h('span', { class: 'err' })));
+    toned();
+    return field;
   }
 
   // Text input with a suggestion list. Any typed value is accepted. With o.multi it holds several
@@ -903,16 +911,16 @@
         field({ label: 'Connections you bought', path: base + '.connections', value: p.connections, numeric: true, mono: true, placeholder: 'Required',
           hint: 'How many connections your plan allows. Coaxial never opens more than this.', set: function (v) { p.connections = v; } }),
         field({ label: 'Local port', path: base + '.port', value: p.port, numeric: true, mono: true, placeholder: '8095', hint: 'Players reach this provider on this port. Docker must open it too: add it as a PORT_n line in the .env file next to your compose file (or as -p in docker run).', set: function (v) { p.port = v; } }),
-        segmented({ label: 'Live format', path: base + '.live_tv', value: p.live_tv, options: [['ts', 'MPEG-TS'], ['hls', 'HLS']], hint: 'How live channels are sent to players. MPEG-TS is recommended.', set: function (v) { p.live_tv = v; },
+        segmented({ label: 'Live format', path: base + '.live_tv', value: p.live_tv, options: [['ts', 'MPEG-TS', 'good', 'Recommended'], ['hls', 'HLS', 'bad', 'Unsupported']], hint: 'How live channels are sent to players. Use MPEG-TS. HLS is unsupported.', set: function (v) { p.live_tv = v; },
           before: function (v, from) {
             if (v !== 'hls') return Promise.resolve(true);
             return ask('Use HLS for this provider?',
-              ['Coaxial passes HLS on as your provider sends it and changes only the addresses in it.',
-                'If the provider\'s HLS stalls, or a player freezes on it, Coaxial does not step in. How it plays is up to your provider and your player.',
+              ['MPEG-TS is the format Coaxial is built and tested for. HLS is kept as a courtesy for the rare provider or player that offers nothing else, and it comes as it is.',
+                'Coaxial passes HLS along exactly as your provider sends it, changing only the addresses. If it stalls, freezes or will not play, there is nothing to fix on this side: the remedy is MPEG-TS.',
                 'A recorder or player that asks for MPEG-TS is fed from the HLS in whole pieces, a few seconds at a time.'],
-              'Use HLS',
-              'MPEG-TS is the recommended setting. Choose HLS only if your provider or your player needs it.',
-              from);
+              'Use HLS anyway',
+              'Choose this only if you have no alternative. HLS is unsupported.',
+              from, 'Keep MPEG-TS');
           } })),
       advancedPanel(p, i),
       h('p', { class: 'err' }));

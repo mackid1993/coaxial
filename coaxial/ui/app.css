@@ -317,6 +317,8 @@ td.c-data { color: var(--text-2); }
 .btn.primary:focus-visible { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent); }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--text-2); }
 .btn.ghost:hover { background: rgba(255, 255, 255, .056); color: var(--text); }
+.btn.danger { border-color: rgba(244, 63, 94, .45); background: transparent; color: var(--down); font-weight: 520; }
+.btn.danger:hover { background: rgba(244, 63, 94, .1); border-color: rgba(244, 63, 94, .7); }
 .btn.dashed { width: 100%; height: 44px; border-style: dashed; background: transparent; color: var(--text-2); }
 .btn.dashed:hover { color: var(--text); background: rgba(255, 255, 255, .031); }
 .btn.lg { height: 42px; padding: 0 18px; font-size: 14.5px; }
@@ -400,6 +402,25 @@ td.c-data { color: var(--text-2); }
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), 0 1px 2px rgba(0, 0, 0, .4);
 }
 .seg input:focus-visible + span { box-shadow: var(--focus); }
+/* A choice the page steers: the one to use is green, the one to stay away from is red and dim. */
+.seg.toned { grid-auto-columns: auto; } /* (each choice as wide as its name and tag need, so both fit a narrow column) */
+.seg span[data-tone] { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 9px; }
+.seg-tag {
+  font: 650 9.5px/1 var(--sans); font-style: normal; letter-spacing: .04em; text-transform: uppercase;
+  padding: 3px 6px 2px; border-radius: 999px; border: 1px solid transparent;
+}
+.seg span[data-tone="good"] .seg-tag { color: var(--up); border-color: rgba(52, 211, 153, .4); background: rgba(52, 211, 153, .1); }
+.seg span[data-tone="bad"] { color: var(--text-3); }
+.seg span[data-tone="bad"] .seg-tag { color: var(--down); border-color: rgba(251, 113, 133, .4); background: rgba(251, 113, 133, .08); }
+.seg input:checked + span[data-tone="good"] {
+  background: rgba(52, 211, 153, .13); color: var(--text);
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, .5), 0 1px 2px rgba(0, 0, 0, .4);
+}
+.seg input:checked + span[data-tone="bad"] {
+  background: rgba(244, 63, 94, .14); color: #FFD9DF;
+  box-shadow: inset 0 0 0 1px rgba(244, 63, 94, .55), 0 1px 2px rgba(0, 0, 0, .4);
+}
+.field[data-tone="bad"] .hint { color: var(--down); }
 
 /* Combobox */
 .combo .input { padding-right: 36px; }
@@ -614,6 +635,7 @@ body.dirty main.wrap { padding-bottom: 150px; }
   margin: 12px 0 0; padding: 10px 12px; font-size: 13px; line-height: 1.45; color: var(--text);
   border: 1px solid rgba(255, 214, 10, .35); border-radius: var(--r-sm); background: rgba(255, 214, 10, .07);
 }
+.ask-warn.bad { border-color: rgba(244, 63, 94, .45); background: rgba(244, 63, 94, .08); }
 .ask-btns { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 @keyframes ask-fade { from { opacity: 0; } }
 @keyframes ask-in { from { opacity: 0; transform: translateY(8px) scale(.985); } }
