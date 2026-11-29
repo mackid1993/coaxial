@@ -697,6 +697,9 @@ func (f *front) forwardHeld(c *counted, r *http.Request, target, scheme, hostpor
 	c.ask.answered(resp.StatusCode, time.Since(began))
 	defer resp.Body.Close()
 	c.waitMS = time.Since(began).Milliseconds()
+	if f.passPlaylist(c, r, resp, out, secs(first), hd) {
+		return
+	}
 	h := c.Header()
 	dropHop(resp.Header)
 	for k, vs := range resp.Header {
@@ -796,6 +799,70 @@ func (f *front) forwardHeld(c *counted, r *http.Request, target, scheme, hostpor
 	if _, err := copyFlush(c, src); err != nil && (r.Context().Err() == nil || hd.wasCut()) {
 		panic(http.ErrAbortHandler) // cut off: the player must see a broken answer, not a short complete one
 	}
+}
+
+// passPlaylist: an answer on its way through forwardHeld that is an HLS playlist is handled as one (true: the
+// player has been answered). A provider may send a playlist at any address, not only one that ends in .m3u8:
+// the php form of a channel's address, a quality level with a name of its own, a catch-up asked for as MPEG-TS.
+// Passed on as it came, it named its pieces on the provider's servers, outside the VPN, and with the provider's
+// own login where the provider wrote that into them. It is read whole (up to 4 MB, as every playlist is) and
+// its addresses are pointed back here by the same code the .m3u8 addresses use (servePlaylist).
+//
+// A playlist is known by its type (Content-Type names mpegurl), or by its first bytes: a 200, or a 206 that
+// starts at byte 0, that begins "#EXTM3U". To see them, at most those 7 bytes are read and put back in front
+// of the rest, so everything else (films, pieces, lists) goes on byte for byte as it arrives, not held back.
+//
+// A player that asks with "Range: bytes=0-" (players built on FFmpeg ask for everything so) is answered 206
+// with the whole playlist: it gets it as a 200, since the rewritten text has another length. A real part of a
+// playlist, and one packed in a way this cannot unpack, cannot be pointed back and is refused (502) rather
+// than passed on with the provider's addresses in it.
+func (f *front) passPlaylist(c *counted, r *http.Request, resp *http.Response, out *http.Request, wait time.Duration, hd *hold) bool {
+	if r.Method != "GET" || (resp.StatusCode != 200 && resp.StatusCode != 206) {
+		return false
+	}
+	packed := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	plain := packed == "" || packed == "identity"
+	fromStart := resp.StatusCode == 200 || strings.HasPrefix(resp.Header.Get("Content-Range"), "bytes 0-")
+	list := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "mpegurl")
+	if !list && plain && fromStart {
+		const mark = "#EXTM3U"
+		got := make([]byte, 0, len(mark))
+		for len(got) < len(mark) { // (one read brings them all, but for a body that trickles in)
+			n, err := readWithDeadline(resp.Body, got[len(got):len(mark)], wait)
+			got = got[:len(got)+n]
+			if err != nil || !strings.HasPrefix(mark, string(got)) {
+				break
+			}
+		}
+		list = string(got) == mark
+		resp.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.MultiReader(bytes.NewReader(got), resp.Body), resp.Body}
+	}
+	if !list {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(&quietBody{resp.Body, wait}, 4<<20+1))
+	whole := resp.StatusCode == 200
+	if !whole { // a 206: the whole playlist if it runs from byte 0 to the last one
+		var from, to, size int64
+		n, _ := fmt.Sscanf(resp.Header.Get("Content-Range"), "bytes %d-%d/%d", &from, &to, &size)
+		whole = n == 3 && from == 0 && to+1 == size && int64(len(data)) == size
+	}
+	if err != nil || len(data) > 4<<20 || !whole || (!plain && packed != "gzip" && packed != "x-gzip") {
+		if r.Context().Err() == nil {
+			c.WriteHeader(502)
+		}
+		return true
+	}
+	dropHop(resp.Header)
+	var w what
+	if hd != nil {
+		w = hd.w // (a film's own playlist: what it names is read at the film's speed)
+	}
+	failed(c, servePlaylist(c, 200, resp.Header, unpack(resp.Header, data), out.URL.String(), f, f.filmSpeed(whoIs(r), r, w), r))
+	return true
 }
 
 // resumeBody: a live HLS piece passed on as it arrives. If its server sends nothing for pieceWait (or the
