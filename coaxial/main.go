@@ -544,6 +544,7 @@ type channel struct {
 	slow               int           // how far behind a reader may be on this channel now (see feed)
 	held               bool          // the source waits for the channel's only reader to catch up (see yield)
 	moved              chan struct{} // woken when that reader took video, or a reader came or left
+	typed, notTS       bool          // the stream's first bytes were looked at; they are not MPEG-TS (see feed)
 }
 
 type mark struct {
@@ -552,6 +553,7 @@ type mark struct {
 }
 
 var (
+	ownKeys  int // channels opened for one device alone so far (see live)
 	channels = map[string]*channel{}
 	lastDrop = map[string]float64{} // per provider: when one of its streams was last let go
 	lastOpen = map[string]opened{}  // per provider account (see lineOf): when a channel was last opened, and which
@@ -701,6 +703,19 @@ func (ch *channel) feed(data []byte) {
 	}
 	ch.ring = append(ch.ring, item{now, data})
 	ch.kept += len(data)
+	// Whether the stream is MPEG-TS is read once from its first bytes: three packets of 188 bytes in a row, each
+	// starting 0x47. A stream that is something else (Matroska, plain audio) has a header at its start that a
+	// reader needs, so a second device cannot be started in the middle of it (see live).
+	if !ch.typed && ch.total >= 752 {
+		var head []byte
+		for i := 0; i < len(ch.ring) && len(head) < 752; i++ {
+			head = append(head, ch.ring[i].data...)
+		}
+		ch.typed, ch.notTS = true, true
+		for i := 0; i < 188 && ch.notTS; i++ {
+			ch.notTS = head[i] != 0x47 || head[i+188] != 0x47 || head[i+376] != 0x47
+		}
+	}
 	// A reader may be behind by the same seconds of video on every channel: 16 MB is 25 s of a 5 Mbit/s channel
 	// but 6 s of a 20 Mbit/s one, where a player that stopped reading for 10 s and then read on at playing speed
 	// was cut. So on a channel of a high rate the allowance is behindVideo seconds of it (never past farBehind,
@@ -1281,6 +1296,15 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 	}
 	mu.Lock()
 	ch := channels[key]
+	// A channel whose stream is not MPEG-TS (see feed) is not shared from the middle: a device handed its newest
+	// seconds would get no header and could not play. This device gets a channel of its own under a name of its
+	// own, so a provider connection of its own that starts with the header, as it would straight at the
+	// provider. It is a new connection for the account's rules (admit, below) like any other.
+	if ch != nil && ch.notTS && path != "/hls" { // (MPEG-TS made here from HLS is always MPEG-TS)
+		ownKeys++
+		key += fmt.Sprintf(" (own %d)/%s", ownKeys, lastPart(key)) // (its last part stays the channel's: see conns)
+		ch = nil
+	}
 	first := ch == nil
 	if first {
 		// Changing channel: the hang-up on the old one and this request arrive in either order. Channels of
@@ -1411,7 +1435,7 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 	mu.Unlock()
 	if status != 200 && e != nil && e.hls { // the provider answered with HLS: the channel's HLS address, here
 		mu.Lock()
-		tsIsHLS[key] = true
+		tsIsHLS[channelKey(path, provider, uri)] = true // (not key: that can be this device's own, see above)
 		mu.Unlock()
 		lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).
 			Msg("a provider answered a channel asked for as MPEG-TS with HLS; the player is sent to the channel's HLS")
