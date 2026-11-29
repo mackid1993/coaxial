@@ -27,6 +27,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -89,8 +90,9 @@ type refused struct { // the other side said no; carries what to tell the reader
 	status int
 	kind   string
 	text   []byte
-	after  int  // seconds to ask again after (Retry-After), when known
-	hls    bool // a channel asked for as MPEG-TS was answered with an HLS playlist (see tsSource)
+	after  int    // seconds to ask again after (Retry-After), when known
+	hls    bool   // a channel asked for as MPEG-TS was answered with an HLS playlist (see tsSource)
+	to     string // ...at this address, where the provider sent the ask on to it ("": answered where it was asked)
 }
 
 func (e *refused) Error() string { return "refused " + strconv.Itoa(e.status) }
@@ -936,8 +938,14 @@ func tsSource(target string, h http.Header, a *askLog) source {
 			// as it came, the player got a text file where it asked for video, with addresses that lead nowhere
 			// here, and the channel did not play. It is sent to the channel's HLS instead (live), where the
 			// provider's HLS is passed on with its addresses kept inside this proxy.
+			// Where the provider sent the ask on to the playlist (a redirect, followed in fetch), that address
+			// is the channel's HLS: the provider named it, and it may serve the channel as HLS nowhere else.
+			to := ""
+			if asked, err := url.Parse(target); err == nil && r.Request != nil && r.Request.URL.String() != asked.String() {
+				to = r.Request.URL.String()
+			}
 			if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "mpegurl") {
-				return &refused{status: 502, hls: true}
+				return &refused{status: 502, hls: true, to: to}
 			}
 			passOn := passHeaders(r.Header)
 			mu.Lock()
@@ -948,7 +956,7 @@ func tsSource(target string, h http.Header, a *askLog) source {
 				setWait(r, liveQuiet)
 				n, err := r.Body.Read(buf)
 				if first && bytes.HasPrefix(buf[:n], []byte("#EXTM3U")) { // (a playlist under another content type)
-					return &refused{status: 502, hls: true}
+					return &refused{status: 502, hls: true, to: to}
 				}
 				if n > 0 {
 					st.got(n) // (a few sums; a line only after a long silence or every 10 minutes)
@@ -1232,15 +1240,50 @@ func (vw *viewWatch) left(rd *reader, provider string, fed float64, waiting int)
 			rd.who, rd.id, quiet, now-vw.last, float64(waiting)/1048576, low, vw.lowAt, vw.gap, vw.gapAt, vw.slow, vw.slowAt, vw.dry)
 }
 
-// tsIsHLS: live channels (by channelKey) a provider answered with HLS when they were asked for as MPEG-TS. Kept
-// while a device is on the channel's HLS, so the next device shares it (see live). (mu)
-var tsIsHLS = map[string]bool{}
+// tsIsHLS: live channels (by channelKey) a provider answered with HLS when they were asked for as MPEG-TS, and
+// the address at this proxy their players were sent to: the playlist the provider sent the ask on to (see
+// sentOnTo), or "" for the channel's own HLS address (hlsAddress). Kept while a device is on that HLS, so the
+// next device shares it (see live). (mu)
+var tsIsHLS = map[string]string{}
 
-// hlsAddress: a channel's HLS address at this proxy, from the address a player asked for it as MPEG-TS.
+// tsHLSAsked: when a playlist a provider sent a channel's MPEG-TS ask on to was last asked for here, by provider
+// and the address players were sent to (see tsIsHLS, playlistRequest). (mu)
+var tsHLSAsked = map[string]float64{}
+
+// sentOnTo: this proxy's address for the playlist a provider sent a channel's MPEG-TS ask on to (final): the
+// player is sent there, and gets that playlist with its addresses pointed back (playlistRequest). An address
+// with the provider's login in it is given with the easy one, as everywhere. "": none that can be given (the
+// channel's own HLS address is used, see hlsAddress); that goes for a provider on a home network too, which
+// the front door lets nobody reach by a /__cdn/ address.
+func (f *front) sentOnTo(final string) string {
+	u, err := url.Parse(final)
+	if final == "" || err != nil {
+		return ""
+	}
+	if f.ownServer(u) {
+		if p, ok := f.easyForm(u); ok && p != u.RequestURI() {
+			return p
+		}
+	} else if p, ok := f.elsewhere(u); ok {
+		return p
+	}
+	to := cdnAddress(u)
+	if cdnForbidden.MatchString(to) {
+		return ""
+	}
+	return to
+}
+
+// hlsAddress: a channel's HLS address at this proxy, from the address a player asked for it as MPEG-TS. The
+// short form of a channel's address (/user/pass/number) has no HLS form of its own at a provider: its HLS is
+// at the long form, /live/user/pass/number.m3u8.
 func hlsAddress(orig string) string {
 	to, query, _ := strings.Cut(orig, "?")
 	if strings.HasSuffix(strings.ToLower(to), ".ts") {
 		to = to[:len(to)-3]
+	}
+	if strings.Count(to, "/") == 3 {
+		to = "/live" + to
 	}
 	if to += ".m3u8"; query != "" {
 		to += "?" + query
@@ -1284,13 +1327,21 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 		if s == nil {
 			s = sessions[hk+" live"] // (a playlist the provider answers itself: see keepLive)
 		}
-		on := tsIsHLS[key] && s != nil && mono()-s.used <= s.held()
+		to, known := tsIsHLS[key]
+		on := known && s != nil && mono()-s.used <= s.held()
+		if to != "" { // (a playlist the provider sent the ask on to: while it is still being asked for)
+			on = mono()-tsHLSAsked[provider+" "+to] <= hlsHeld
+		}
 		if !on {
 			delete(tsIsHLS, key)
+			delete(tsHLSAsked, provider+" "+to)
 		}
 		mu.Unlock()
+		if on && to == "" {
+			to = hlsAddress(rt.orig)
+		}
 		if on {
-			sendOn(w, r, hlsAddress(rt.orig))
+			sendOn(w, r, to)
 			return
 		}
 	}
@@ -1434,12 +1485,20 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 	status, e, born, asked := ch.status, ch.refusal, ch.born, ch.asked
 	mu.Unlock()
 	if status != 200 && e != nil && e.hls { // the provider answered with HLS: the channel's HLS address, here
+		// (the playlist the provider sent the ask on to, where it did: a guessed address may not be served)
+		to := rt.f.sentOnTo(e.to)
 		mu.Lock()
-		tsIsHLS[channelKey(path, provider, uri)] = true // (not key: that can be this device's own, see above)
+		tsIsHLS[channelKey(path, provider, uri)] = to // (not key: that can be this device's own, see above)
+		if to != "" {
+			tsHLSAsked[provider+" "+to] = mono() // (its player is on its way there)
+		}
 		mu.Unlock()
+		if to == "" {
+			to = hlsAddress(rt.orig)
+		}
 		lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).
 			Msg("a provider answered a channel asked for as MPEG-TS with HLS; the player is sent to the channel's HLS")
-		sendOn(w, r, hlsAddress(rt.orig))
+		sendOn(w, r, to)
 		return
 	}
 	if status != 200 {

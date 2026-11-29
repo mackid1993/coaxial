@@ -1188,6 +1188,9 @@ func playlistAsk(w http.ResponseWriter, r *http.Request, rt *route) error {
 	provider, uri, orig, port := rt.f.base, rt.uri, rt.orig, rt.f.port
 	mu.Lock()
 	forgetIdle()
+	if _, sent := tsHLSAsked[provider+" "+orig]; sent { // (a playlist a channel's MPEG-TS ask was sent on to: still in use)
+		tsHLSAsked[provider+" "+orig] = mono()
+	}
 	mu.Unlock()
 	h := http.Header{}
 	for k, vs := range r.Header {
