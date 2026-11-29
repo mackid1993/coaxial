@@ -36,8 +36,24 @@ offers it.
 
 **HLS is unsupported.** It remains as a courtesy for the rare provider or player that offers nothing else, and it
 comes as it is. Choose it only when you have no alternative. If it stalls, freezes or will not play, there is
-nothing to fix on Coaxial's side, and reports about it will not be worked on: the remedy is MPEG-TS. If you use it
-anyway, expect this:
+nothing to fix on Coaxial's side, and reports about it will not be worked on: the remedy is MPEG-TS.
+
+**Why.** This is not a verdict on HLS. Straight from a provider to a player, HLS works well. It is a poor fit for
+a proxy, and here is the reason:
+
+- **MPEG-TS is one continuous stream.** A proxy can carry it without understanding it: bytes come in, bytes go
+  out. There is nothing to interpret, so there is very little that can go wrong.
+- **HLS is a conversation.** The player re-reads a playlist every few seconds and asks for each few seconds of
+  video separately. That playlist is a list of addresses, and every one of them has to be rewritten so the player
+  stays inside the VPN. Behind it the provider keeps a session that the proxy has to remember and keep alive.
+- **That puts a proxy inside decisions that belong to the player:** when a playlist that has stopped moving
+  counts as stalled, when to give up and tune again, what to do when a session ends. Every player answers those
+  differently, and a proxy that guesses on its behalf is wrong for some of them. Other relays show the same
+  thing: they either hand HLS to a separate program such as FFmpeg, or carry a large amount of repair code for it.
+
+Coaxial keeps its HLS handling to the minimum a VPN needs: the addresses are pointed back at it, devices on a
+channel share one session, and a session that has died is replaced. The video itself is never touched. If you
+use it anyway, expect this:
 
 - Coaxial passes the provider's playlists and video pieces along exactly as they come, so how it plays is up to
   the provider and the player.
