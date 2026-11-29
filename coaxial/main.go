@@ -541,6 +541,9 @@ type channel struct {
 	hasBorn, readySent bool
 	ctx                context.Context
 	cancel             context.CancelFunc
+	slow               int           // how far behind a reader may be on this channel now (see feed)
+	held               bool          // the source waits for the channel's only reader to catch up (see yield)
+	moved              chan struct{} // woken when that reader took video, or a reader came or left
 }
 
 type mark struct {
@@ -577,7 +580,8 @@ func allReaders() (n int) {
 }
 
 func newChannel(key string, src source, provider string) *channel { // (mu held)
-	ch := &channel{key: key, provider: provider, id: channelID(key), readers: map[*reader]bool{}, ready: make(chan struct{}), asked: mono()}
+	ch := &channel{key: key, provider: provider, id: channelID(key), readers: map[*reader]bool{}, ready: make(chan struct{}), asked: mono(),
+		moved: make(chan struct{}, 1)}
 	ch.ctx, ch.cancel = context.WithCancel(context.Background())
 	go ch.run(src)
 	return ch
@@ -628,13 +632,49 @@ func (ch *channel) run(src source) {
 	}
 }
 
+// yield: video from the source, handed to the channel's readers. A channel's only reader that stopped reading
+// (a player that was paused) is not cut: yield returns only once that reader has caught up, or another reader
+// came, or it left, or the channel was let go. Until then the source reads nothing more from the provider,
+// whose connection fills up and waits, as it does for a paused player straight at the provider. Nothing is
+// held back from a reader meanwhile: all the video that came is in its queue.
 func (ch *channel) yield(data []byte) bool {
 	mu.Lock()
-	defer mu.Unlock()
 	if !ch.done {
 		ch.feed(data)
 	}
-	return !ch.done
+	for ch.waits() {
+		mu.Unlock() // (never waited for with the lock held)
+		select {
+		case <-ch.moved:
+		case <-ch.ctx.Done():
+		}
+		mu.Lock()
+	}
+	ok := !ch.done
+	mu.Unlock()
+	return ok
+}
+
+// waits: whether the source still waits for the channel's only reader (see yield). It stops waiting once that
+// reader is under half of what it may be behind, and at once when the reader has left, a second reader is on
+// the channel (a slow reader is then cut as before, see feed) or the channel is let go. (mu held)
+func (ch *channel) waits() bool {
+	if ch.held && !ch.done && len(ch.readers) == 1 && ch.ctx.Err() == nil {
+		for rd := range ch.readers {
+			ch.held = rd.n > rd.given+ch.slow/2
+		}
+	} else {
+		ch.held = false
+	}
+	return ch.held
+}
+
+// nudge: wakes a source that waits for its only reader, to look again. (mu held)
+func (ch *channel) nudge() {
+	select {
+	case ch.moved <- struct{}{}:
+	default:
+	}
 }
 
 func (ch *channel) feed(data []byte) {
@@ -675,13 +715,22 @@ func (ch *channel) feed(data []byte) {
 		ch.ring[0] = item{}
 		ch.ring = ch.ring[1:]
 	}
+	// A reader that far behind is cut, so that one device that stopped reading cannot hold up the others on
+	// its channel. The only reader of a channel holds up nobody: it is not cut, and the source waits for it
+	// (see yield).
+	ch.slow = slow
+	alone := len(ch.readers) == 1
 	for rd := range ch.readers {
 		if rd.n <= slow+rd.given { // (what a joiner was handed at the start is not "falling behind")
 			rd.behindAt = 0
 		} else if rd.behindAt == 0 {
 			rd.behindAt = now
 		}
-		if rd.n > farBehind+rd.given || (rd.behindAt != 0 && now-rd.behindAt > behindSeconds) {
+		late := rd.n > farBehind+rd.given || (rd.behindAt != 0 && now-rd.behindAt > behindSeconds)
+		if late && alone {
+			ch.held, late = true, false
+		}
+		if late {
 			lg.Warn().Str("channel", ch.id).Str("device", rd.who).Msg("a reader was too slow to keep up with its channel and was disconnected")
 			rd.end(true)
 			delete(ch.readers, rd)
@@ -779,11 +828,13 @@ func (ch *channel) join(first bool) *reader {
 		lg.Debug().Str("channel", ch.id).Int("kb", rd.n/1024).Msgf("a reader joined a channel and was given %d KB to start%s", rd.n/1024, extra)
 	}
 	ch.readers[rd] = true
+	ch.nudge() // (a source that waited for the only reader has two now)
 	return rd
 }
 
 func (ch *channel) leave(rd *reader) { // (mu held)
 	delete(ch.readers, rd)
+	ch.nudge() // (a source that waited for this reader does not any more)
 	if len(ch.readers) > 0 || ch.done {
 		return
 	}
@@ -885,8 +936,15 @@ func tsSource(target string, h http.Header, a *askLog) source {
 				}
 				if n > 0 {
 					st.got(n) // (a few sums; a line only after a long silence or every 10 minutes)
+					began := mono()
 					if !yield(append([]byte(nil), buf[:n]...)) {
 						return errStop
+					}
+					// Time the channel waited for its only reader (see yield) is not the provider being
+					// quiet: nothing was read from it. (The wait for bytes itself, setWait above, is counted
+					// from each read, so it does not count that time either.)
+					if waited := mono() - began; waited >= 1 {
+						st.lastByte += waited
 					}
 				}
 				if err == io.EOF {
@@ -1407,6 +1465,9 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 			rd.q[0], rd.q = nil, rd.q[1:]
 			rd.n -= len(data)
 			rd.given = max(0, rd.given-len(data))
+			if ch.held { // (its source waits for this reader to catch up: see yield)
+				ch.nudge()
+			}
 			mu.Unlock()
 			began := mono()
 			n, err := w.Write(data)

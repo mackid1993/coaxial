@@ -294,8 +294,14 @@ func hlsSource(start, agent string, via http.RoundTripper) source {
 				// Handed on whole, at once, as a player reading the provider's HLS has it once fetched
 				// (streamlink HLSStreamWriter._write_into_buffer; Threadfin bufferingStream).
 				for _, p := range parts {
+					began := mono()
 					if !yield(p) {
 						return errStop
+					}
+					// Time the channel waited for its only reader (see yield in main.go) is not the
+					// provider standing still: nothing was asked of it.
+					if waited := mono() - began; waited >= 1 {
+						got, fresh = got+waited, fresh+waited
 					}
 				}
 			}
