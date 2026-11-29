@@ -38,7 +38,6 @@ import (
 
 const (
 	joinSeconds   = 10               // a joiner starts this far behind live: its cushion, handed over in its first seconds
-	joinStart     = 2                // seconds of that cushion handed on at once, so its player can start
 	keepSeconds   = 15               // what is kept of each channel for joiners...
 	ringMin       = 12 << 20         // ...never less than this
 	ringMax       = 64 << 20         // ...nor more than this
@@ -852,8 +851,6 @@ func spliceAt(buf []byte, pid int, clock float64) (int, bool) {
 	return start, false
 }
 
-type pace struct{ have, credit, at, guess, since float64 } // a joiner's cushion, allowance, when counted, speed guessed, when begun
-
 type reader struct {
 	q                   [][]byte
 	n, given            int
@@ -863,7 +860,6 @@ type reader struct {
 	who, id, port, kind string // for the status page
 	came                float64
 	written             atomic.Int64
-	pace                *pace
 	cut                 func() // cuts its connection
 }
 
@@ -1901,47 +1897,11 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 			mu.Unlock()
 			panic(http.ErrAbortHandler)
 		}
-		if p := rd.pace; len(rd.q) > 0 && p != nil { // a joiner in its first seconds: fed at a pace, until its cushion is handed over
-			now := mono()
-			speed, ok := ch.speed(now)
-			if !ok {
-				speed = p.guess
-			}
-			// a little faster when more than the cushion waits, a little slower when less
-			rate := speed * math.Min(1.5, math.Max(0.8, 1+0.5*(float64(rd.n)-p.have)/math.Max(p.have, 1)))
-			// Nothing is kept back from a reader for good. Once the joiner's start is under way (its first
-			// joinStart seconds, as above), what waits here for it is handed over at one and a half times
-			// playing speed until none is left; from then on it is sent everything as it arrives, like the
-			// reader who opened the channel (see below, where the pace is dropped).
-			if now-p.since >= joinStart {
-				rate = speed * 1.5
-			}
-			most := speed * joinStart
-			p.credit, p.at = math.Min(p.credit+(now-p.at)*rate, most), now
-			// an item longer than joinStart seconds goes once the allowance is full; its play time is waited after
-			if need := math.Min(float64(len(rd.q[0])), most); p.credit < need {
-				mu.Unlock()
-				t := time.NewTimer(secs((need - p.credit) / rate))
-				select {
-				case <-gone:
-					t.Stop()
-					return
-				case <-t.C:
-				}
-				continue
-			}
-			p.credit -= float64(len(rd.q[0]))
-		}
 		if len(rd.q) > 0 {
 			data := rd.q[0]
 			rd.q[0], rd.q = nil, rd.q[1:]
 			rd.n -= len(data)
-			if rd.pace == nil {
-				rd.given = max(0, rd.given-len(data))
-			} else if len(rd.q) == 0 && mono()-rd.pace.since >= joinStart { // the cushion is handed over: no pace from here on
-				rd.pace, rd.given = nil, 0
-				lg.Debug().Str("device", rd.who).Str("channel", rd.id).Msg("a reader that joined its channel has been handed everything kept for it; it is now sent video as it arrives")
-			}
+			rd.given = max(0, rd.given-len(data))
 			mu.Unlock()
 			began := mono()
 			n, err := w.Write(data)

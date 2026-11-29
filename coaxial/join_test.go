@@ -2,8 +2,8 @@ package main
 
 import "testing"
 
-// A joiner on a channel in its first seconds (no speed measured yet) is not paced by a guess.
-func TestEarlyJoinerNotPaced(t *testing.T) {
+// A joiner on a channel in its first seconds (no speed measured yet) is handed its start at once, all of it.
+func TestEarlyJoinerGetsItsStartAtOnce(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	ch := &channel{key: "k", provider: "p", readers: map[*reader]bool{}, ready: make(chan struct{})}
@@ -15,7 +15,7 @@ func TestEarlyJoinerNotPaced(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		ch.feed(data)
 	}
-	if rd := ch.join(false); rd.pace != nil || rd.n == 0 || rd.given != rd.n {
-		t.Errorf("an early joiner: pace %v, %d bytes waiting, %d counted as given", rd.pace, rd.n, rd.given)
+	if rd := ch.join(false); rd.n == 0 || rd.given != rd.n {
+		t.Errorf("an early joiner: %d bytes waiting, %d counted as given", rd.n, rd.given)
 	}
 }

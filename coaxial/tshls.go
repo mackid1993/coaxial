@@ -265,7 +265,6 @@ func segmenterFor(ctx context.Context, f *front, key, tsURI, who, id string, rh 
 		}
 	}
 	rd := ch.join(first)
-	rd.pace = nil // the builder takes the joiner's cushion at once: the first pieces are ready straight away
 	rd.who, rd.id, rd.port, rd.came, rd.kind = who, id, port, mono(), "HLS built from MPEG-TS"
 	// Piece numbers keep growing from one builder to the next (a new one starting again at 0 left players
 	// frozen after a pause), and a new builder's first piece is marked as not following on from the last.
