@@ -417,9 +417,7 @@ relies on, such as `iptables` and `openvpn`, come from the image and change only
   provider. How long a provider keeps such a connection is up to the provider. With two or more devices on a
   channel, one that falls more than 16 MB behind for 15 seconds, or 64 MB at any moment, is cut off, so it cannot
   hold the others up. Up to 100 live streams are sent at once, all channels together.
-- **Radio and other streams that are not MPEG-TS.** A radio channel that is plain audio keeps its audio type and is
-  sent as plain audio. A live channel in another container is not shared from the middle, where a second device
-  would get no header: that device gets a provider connection of its own.
+- **Radio.** A radio channel that is plain audio keeps its audio type and is sent as plain audio.
 - **Redirects stay inside the VPN.** When a provider sends a player to another server, Coaxial rewrites the address so
   the player comes back to Coaxial for it. Addresses in playlists, logos and posters in the provider's lists, and the
   pictures in the guide are pointed back the same way. Coaxial refuses such an address if it leads to this machine or
