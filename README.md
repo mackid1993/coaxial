@@ -16,10 +16,10 @@ What it does:
 
 - **One VPN for every device.** TVs, phones and media servers need no VPN app. They reach the providers through
   Coaxial, and Coaxial reaches them through the VPN.
-- **One provider connection per channel.** Every device watching or recording a channel shares it, in MPEG-TS or HLS,
-  whichever each device asks for.
-- **Drops are mended.** When a provider ends a stream someone is watching, Coaxial asks for it again and joins the new
-  one where the old one stopped, so players and recorders carry on.
+- **One provider connection per channel.** Every device watching or recording the same live channel shares one
+  connection to the provider, so a second TV on a channel does not use up a second connection.
+- **The stream is passed on as the provider sends it.** Coaxial is a proxy, not a player. It does not rewrite the
+  video, hold it back or reconnect on a player's behalf: what your provider sends is what your player gets.
 - **The closest healthy VPN server, kept up to date.** Pick your cities and, whenever nothing is playing, Coaxial
   pings every server in them once an hour and keeps you on the closest one that is not dropping packets. It moves only
   once nothing is playing, or when you press `Switch now`.
@@ -27,6 +27,25 @@ What it does:
   playing, and undone if the VPN does not connect with it.
 - **Your provider login stays private.** Players only ever see the login you chose for them.
 - **Set up in a web page.** No files to edit, and a status page that shows what is playing and where the VPN comes out.
+
+## MPEG-TS is the recommended format
+
+Set each provider's `Live format` to **MPEG-TS**, and set your players to MPEG-TS too. It is the format Coaxial is
+built around and the one that gets the most care: a live channel is one plain stream from the provider, shared by
+every device on it.
+
+**HLS is there for when you need it**, for a provider that serves HLS better or a player that insists on it. It
+works, and devices on a channel still share one session at the provider, but treat it as the fallback. Not
+everything behaves the same on it:
+
+- Coaxial hands on the provider's playlists and video pieces as they are, so how smoothly it plays is up to the
+  provider and the player.
+- Each device downloads the video pieces for itself. Only the session at the provider is shared.
+- A recorder or player that asks an HLS provider for MPEG-TS gets it a few seconds at a time, as each piece arrives.
+- Keep all the devices on a provider in the format it is set to. A player that asks a MPEG-TS provider for HLS is
+  passed straight to the provider's own HLS, as a connection of its own.
+
+The settings page asks before it switches a provider to HLS and says the same.
 
 ## Read this first: there is no login
 
@@ -144,8 +163,9 @@ so, and warns that finishing setup replaces the file. **Settings** has:
   saving: Coaxial listens on it for 8 seconds and the page tries to reach it from your browser. If that fails, the page
   does not save and tells you to add a `PORT_n` line for it to `.env`. Ports are tried again after a save.
   Each provider needs `Connections you bought`: how many connections your plan allows. Coaxial never opens more than
-  this, and the page does not save a provider without it. Each provider also has `Advanced options`, closed until you
-  open it (see below).
+  this, and the page does not save a provider without it. `Live format` is MPEG-TS unless you change it; choosing
+  HLS asks first (see [MPEG-TS is the recommended format](#mpeg-ts-is-the-recommended-format)). Each provider also
+  has `Advanced options`, closed until you open it (see below).
 - **VPN.** The service and the connection type. WireGuard takes a private key and addresses. OpenVPN takes a username
   and a password. Then where to connect: countries, cities, regions, servers by hostname and servers by name. All of
   these are drop-downs filled from gluetun's own server lists, and the two server lists narrow to the places you
@@ -189,7 +209,7 @@ restart the container. If the file is missing at start, Coaxial writes `settings
 | `player` | The login you type into every player. Letters, digits, `-` and `_` only. The username cannot be `live`, `movie`, `series` or `timeshift`. |
 | `providers` | One entry per provider: a name, its address (`http://name` or `https://name`, optionally `:port`, with nothing after it), the login it gave you, the port your players use for it, and `live_tv`. A name is up to 40 letters, digits, spaces, `-`, `.` or `_`, starts with a letter or digit, and is not used by another provider. The provider's username and password cannot contain `/` or a line break. Ports 53, 8000 and 9999 and the web page's port cannot be used. |
 | `connections` | How many connections you bought from this provider: a whole number from 1 to 999. Coaxial never opens more than this (see `stay_under_limit`) and never asks the provider for it. The page does not save a provider without it. A provider without it still runs, but no limit is kept and Status asks you to enter it. An older file with `connections` under `advanced` has it moved here (0 there meant no limit, and turns `stay_under_limit` off). |
-| `live_tv` | `ts` if your players watch live TV as MPEG-TS, `hls` if they use HLS. |
+| `live_tv` | `ts` if your players watch live TV as MPEG-TS, which is recommended, or `hls` if they use HLS. |
 | `advanced` | Options some providers need, all off but `stay_under_limit`. Left out, the defaults apply. See [Advanced options](#advanced-options-per-provider). |
 | `ui.port` | The port of the web page and of the health check. If left out, `UI_PORT` from `.env` (8195 if that is not set either). If you change it, change `UI_PORT` in `.env` to match. |
 | `ui.log_level` | How much goes into the log: `everything`, `detailed` (also when left out), `normal` or `quiet`. See [The log](#the-log). |
@@ -341,50 +361,35 @@ relies on, such as `iptables` and `openvpn`, come from the image and change only
 ## How it behaves
 
 - **One provider connection per live channel.** On a `ts` provider, every device watching or recording a channel
-  shares one MPEG-TS stream. A reader that joins a channel already open starts about 10 seconds back, at a point where
-  a decoder can begin, and is then brought up to live. From then on it is sent video as it arrives. On an `hls`
-  provider, the provider is asked for a channel once and every player's playlist comes from that one session.
-- **Mixed formats.** On a `ts` provider, a player that asks for a live channel as HLS is given HLS cut from the same
-  shared MPEG-TS stream, in pieces of about 4 seconds that each start at a keyframe. That HLS leaves the channel 30
-  seconds after its players stop asking for it. On an `hls` provider, a reader that asks for MPEG-TS is fed from the
-  players' one HLS session. Each piece is handed on whole the moment it has been fetched, never held back or
-  paced, so a recording that stops on the minute loses nothing. If the provider's pieces start numbering their
-  streams afresh (another packager, an advert), they are handed on under the numbers the reader started with, so
-  recorders carry on.
-- **When a provider drops a channel.** If a stream that ran at least 30 seconds ends while someone is watching,
-  Coaxial asks for it again at once. The new stream is joined at its first keyframe past the last picture sent, and
-  the part the provider repeated is left out, so the picture does not jump back. Up to one keyframe interval, often a
-  second or two, is skipped there. If no keyframe comes within 12 seconds, it is joined where its clock passes the
-  old one. Past the join, the new stream is passed on exactly as the provider sends it. On an account that allows one
-  connection (or with no connections entered, or `stay_under_limit` off), Coaxial does not ask again if another
-  channel of the same provider was opened in the last 15 seconds, since asking would end that one. It also stops
-  asking once the channel has gone silent twice in a row.
-- **When a connection goes quiet.** A connection to a provider can stop sending without closing. Coaxial never
-  waits on one longer than a player would: a live MPEG-TS channel that sends nothing for 20 seconds is asked for
-  again at once, however long it ran. An HLS playlist or piece of video that sends nothing for 8 seconds is asked
-  for again at once on a new connection, and a piece that stopped part way is fetched on from where it stopped, so
-  the player gets it whole. A quiet playlist never opens the channel again at the provider. A channel's very first
-  connection that answers nothing, or sends nothing, for 12 seconds is asked for again on a new connection, twice at
-  most, so the player still gets its picture.
-- **When a live HLS session gets stuck.** Now and then a provider's session for a channel stops moving while a new
-  session for the same channel plays fine. Many players never recover from that: they reload the same stopped
-  playlist and freeze until the app is closed. When a device is alone on a channel and its playlist has not moved for
-  1.5 of its target durations (at most 10 seconds, never under one), Coaxial opens the channel again at the provider
-  and hands the device the new session on its next reload, or when it asks for the channel again. Some providers
-  move their playlists slower than the target they state; when a new session turns out no further on, Coaxial takes
-  that pace as normal for the channel, remembers it, and does not open it again for that. A refused reopen is not
-  tried again for 8 seconds. With another device or a recording on the session, it waits longer, so nobody else's
-  video is cut.
-- **When a provider restarts a channel.** Right after ending a stream, a provider is often restarting that channel on
-  its side, and for a few seconds it answers "not found" or a server error. While someone is still watching, Coaxial
-  asks again a few more times, further apart each time, for up to a minute, and the picture comes back on its own.
-  The same rules as above apply to every extra ask. A refusal that means the login or the channel is wrong ends the
-  stream at once, as before.
+  shares one MPEG-TS stream. A device that joins a channel already open is handed about 10 seconds of it at once,
+  from a point where a decoder can begin, and from then on gets video as it arrives. On an `hls` provider, the
+  provider is asked for a channel once and every player's playlist comes from that one session.
+- **Nothing is held back or changed.** Video goes to a player the moment it arrives from the provider, with the
+  provider's own timing and timestamps. Coaxial keeps no cushion and paces nothing, so a recording that stops on the
+  minute has everything up to that minute.
+- **Mixed formats.** On an `hls` provider, a recorder or player that asks for MPEG-TS is fed from the players' one
+  HLS session: each piece is handed on whole the moment it has been fetched. If the provider's pieces start numbering
+  their streams afresh (another packager, an advert), they are handed on under the numbers the reader started with,
+  so recorders carry on. The other way round is not converted: on a `ts` provider, a player that asks for a live
+  channel as HLS is passed the provider's own HLS for it, which the provider counts as a connection of its own.
+  Coaxial never makes an HLS playlist itself.
+- **When a provider ends a channel.** Coaxial closes the channel for every device on it, just as the provider's own
+  connection would have ended for a player straight at it. Players reconnect by themselves, and the first one back
+  opens the channel again for the others to share. A live MPEG-TS channel that sends nothing for 20 seconds counts
+  as ended. Coaxial does not reconnect in a player's place, so a recorder that does not reconnect by itself ends its
+  recording there, as it would without Coaxial.
+- **When an HLS connection goes quiet.** A connection to a provider can stop sending without closing. An HLS
+  playlist or piece of video that sends nothing for 8 seconds is asked for again at once on a new connection, and a
+  piece that stopped part way is fetched on from where it stopped, so the player gets it whole. A quiet playlist
+  never opens the channel again at the provider.
+- **When a live HLS session gets stuck.** A player that only reloads its playlist keeps the session it has, and
+  gets the provider's playlist as it is. When a device tunes a channel again and the session Coaxial remembers for
+  it has not moved for 15 seconds (or three of its target durations, if that is longer), Coaxial opens the channel
+  again at the provider, as the player would have done straight at it. Nothing else changes a session under a
+  player.
 - **24/7 channels and new episodes.** Some channels play one file after another, and the provider starts each file's
-  clock over from zero inside the same stream. Many players take that as a huge jump and loop or freeze. Coaxial
-  shifts the timestamps from that point on so the clock simply carries on, and the next episode plays. A stream whose
-  clock never starts over is passed on byte for byte. If the provider cuts a packet short, Coaxial finds where the
-  next packet starts and carries on from there.
+  clock over or ends the stream between them. Coaxial passes on whatever the provider does. What a player does there
+  is what it does straight at the provider.
 - **Changing channel.** A channel nobody is on any more is let go before the next one is asked for, and the provider
   gets a tenth of a second to see it, so one-connection accounts can change channel. A channel in its first seconds is
   kept for 0.4 seconds after its last reader leaves, because players often hang up and ask again while tuning.
