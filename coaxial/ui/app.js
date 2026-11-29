@@ -673,10 +673,22 @@
   function segmented(o) {
     var name = 's' + (++uid), labelId = name + '-l';
     var group = h('div', { class: 'seg', role: 'radiogroup', 'aria-labelledby': labelId });
+    var cur = o.value, radios = {};
     o.options.forEach(function (opt) {
       var radio = h('input', { type: 'radio', name: name, value: opt[0] });
       radio.checked = o.value === opt[0];
-      radio.addEventListener('change', function () { if (radio.checked) { o.set(opt[0]); touched(o.path); } });
+      radios[opt[0]] = radio;
+      radio.addEventListener('change', function () {
+        if (!radio.checked) return;
+        function take() { cur = opt[0]; o.set(opt[0]); touched(o.path); }
+        if (!o.before) { take(); return; }
+        // (o.before asks first: a no puts the choice back where it was)
+        o.before(opt[0], radio).then(function (yes) {
+          if (yes) take();
+          else if (radios[cur]) radios[cur].checked = true;
+          else radio.checked = false;
+        });
+      });
       group.appendChild(h('label', null, radio, h('span', { text: opt[1] })));
     });
     return h('div', { class: 'field', 'data-path': o.path },
@@ -891,7 +903,17 @@
         field({ label: 'Connections you bought', path: base + '.connections', value: p.connections, numeric: true, mono: true, placeholder: 'Required',
           hint: 'How many connections your plan allows. Coaxial never opens more than this.', set: function (v) { p.connections = v; } }),
         field({ label: 'Local port', path: base + '.port', value: p.port, numeric: true, mono: true, placeholder: '8095', hint: 'Players reach this provider on this port. Docker must open it too: add it as a PORT_n line in the .env file next to your compose file (or as -p in docker run).', set: function (v) { p.port = v; } }),
-        segmented({ label: 'Live format', path: base + '.live_tv', value: p.live_tv, options: [['ts', 'MPEG-TS'], ['hls', 'HLS']], hint: 'How live channels are sent to players.', set: function (v) { p.live_tv = v; } })),
+        segmented({ label: 'Live format', path: base + '.live_tv', value: p.live_tv, options: [['ts', 'MPEG-TS'], ['hls', 'HLS']], hint: 'How live channels are sent to players. MPEG-TS is recommended.', set: function (v) { p.live_tv = v; },
+          before: function (v, from) {
+            if (v !== 'hls') return Promise.resolve(true);
+            return ask('Use HLS for this provider?',
+              ['Coaxial passes HLS on as your provider sends it and changes only the addresses in it.',
+                'If the provider\'s HLS stalls, or a player freezes on it, Coaxial does not step in. When a provider drops a channel, only MPEG-TS is reconnected for you.',
+                'A recorder or player that asks for MPEG-TS is fed from the HLS in whole pieces, a few seconds at a time.'],
+              'Use HLS',
+              'MPEG-TS is the recommended setting. Choose HLS only if your provider or your player needs it.',
+              from);
+          } })),
       advancedPanel(p, i),
       h('p', { class: 'err' }));
   }
