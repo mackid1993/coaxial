@@ -941,16 +941,20 @@ func wreckScenes(t *testing.T, scenes []wreckScene) {
 
 // ---- drops ----
 
-// letGo: the provider ended the stream, and the device's connection ended with it, within two seconds of the
-// provider's last bytes. (How often the provider was asked is checked in checked.)
-func (r *wreckRun) letGo(t *testing.T) {
+// letGo: the provider ended the stream (the drop d), and the device's connection ended with it: within two
+// seconds of when the provider closed it. That is at its last bytes where the drop cut a lump, and at the drop's
+// own time where it came in the pause between two lumps. (How often the provider was asked is checked in checked.)
+func (r *wreckRun) letGo(t *testing.T, d wreckDrop) {
 	t.Helper()
 	r.p.mu.Lock()
-	last := r.p.sends[len(r.p.sends)-1].at
+	closed := r.p.sends[len(r.p.sends)-1].at
 	r.p.mu.Unlock()
-	if gone := r.p.start.Add(secs(r.end)); gone.Sub(last) > 2*time.Second {
-		t.Errorf("the device's connection was open %.1f s after the provider's last bytes; it ends with the provider's stream",
-			gone.Sub(last).Seconds())
+	if at := r.p.start.Add(secs(d.at)); at.After(closed) {
+		closed = at
+	}
+	if gone := r.p.start.Add(secs(r.end)); gone.Sub(closed) > 2*time.Second {
+		t.Errorf("the device's connection was open %.1f s after the provider closed the stream; it ends with the provider's stream",
+			gone.Sub(closed).Seconds())
 	}
 }
 
@@ -964,7 +968,7 @@ func wreckDropScenes() []wreckScene {
 			r := wreckGo(t, p, end)
 			return func(t *testing.T) {
 				r.checked(t, []int{1})
-				r.letGo(t)
+				r.letGo(t, d)
 			}
 		}}
 	}
@@ -1232,7 +1236,7 @@ func wreckRandomScenes(seed int64) []wreckScene {
 				t.Logf("COAXIAL_ROUGH_SEED=%d: lumps at %.1f s, %.1f s ahead; a drop at %.1f s (between lumps: %v, %d bytes into the lump); the new connection starts %.1f s back",
 					seed, lumps, lead, d.at, d.clean, d.cut, p.back)
 				r.checked(t, []int{1})
-				r.letGo(t)
+				r.letGo(t, d)
 			}
 		}})
 	}
