@@ -1347,12 +1347,20 @@ func playlistAsk(w http.ResponseWriter, r *http.Request, rt *route) error {
 	var final string
 	var was *session // the session this one replaced, when it was opened again (for the log line below)
 	for attempt := 1; attempt <= 2; attempt++ {
+		// The playlist is asked for where it really came from last time (final), as a player straight at the
+		// provider does: it follows the provider's redirects once, then reloads the address they led to. A
+		// provider may send a channel on in two steps, and the second step opens a new session each time it is
+		// asked. Only the first step was remembered (loc), so every reload asked the second step again and
+		// opened a session at the provider. Until a playlist has been read, final is the first step itself.
 		mu.Lock()
-		loc := s.loc
+		loc, at := s.loc, s.final
 		mu.Unlock()
+		if at == "" {
+			at = loc
+		}
 		reload := *asked
 		reload.kind, reload.routine = asked.kind+" playlist", true
-		st, hdr, text, fin, err := livePlaylist(ctx, loc, h, 25, &reload)
+		st, hdr, text, fin, err := livePlaylist(ctx, at, h, 25, &reload)
 		if err == nil {
 			status, hd, data, final = st, hdr, text, fin
 		}
