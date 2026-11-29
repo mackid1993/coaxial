@@ -702,6 +702,9 @@ func (f *front) forwardHeld(c *counted, r *http.Request, target, scheme, hostpor
 	for k, vs := range resp.Header {
 		h[k] = vs
 	}
+	if guard { // (a video server's cookie: kept to that server's addresses here, see cookiesBack)
+		cookiesBack(h, out.URL.String(), nil)
+	}
 	h.Del("Via") // players see what the server sends, without a note that a proxy passed it on
 	if loc := resp.Header.Get("Location"); loc != "" {
 		moved := rewriteLocation(loc, scheme, hostport)

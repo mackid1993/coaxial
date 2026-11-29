@@ -694,6 +694,53 @@ func rewritePlaylist(text, base string, own *front) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
+// cookiesBack: the cookies an answer sets (h), as a player is given them. base: the address the answer really
+// came from. A video server may set a cookie with a playlist and want it back with every piece. The cookie came
+// with the server's own Path and Domain, which do not match the /__cdn/<scheme>/<server>/ addresses the player
+// asks here, so the player kept it to itself and the piece was refused. Its Path is pointed at the server's
+// addresses here, as a playlist's addresses are (cdnAddress), and its Domain is left out: the player then sends
+// it back for that server's addresses and no other's, and it goes on to the server with the rest of the
+// player's headers. A cookie with no Path gets the one a player works out itself, the folder of the address
+// asked (RFC 6265, 5.1.4). On the provider's own server (own) the addresses keep their paths here, so the Path
+// stays, with the easy login where the provider's stands in it.
+func cookiesBack(h http.Header, base string, own *front) {
+	b, err := url.Parse(base)
+	if err != nil || len(h["Set-Cookie"]) == 0 {
+		return
+	}
+	var out []string
+	for _, c := range h["Set-Cookie"] {
+		parts := strings.Split(c, ";")
+		keep, path := parts[:1:1], ""
+		for _, p := range parts[1:] {
+			k, v, _ := strings.Cut(p, "=")
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "domain":
+			case "path":
+				path = strings.TrimSpace(v)
+			default:
+				keep = append(keep, p)
+			}
+		}
+		if !strings.HasPrefix(path, "/") {
+			path = b.EscapedPath()
+			if path = path[:max(strings.LastIndex(path, "/"), 0)]; path == "" {
+				path = "/"
+			}
+		}
+		if own != nil && own.ownServer(b) {
+			path = string(own.hideLogin([]byte(path)))
+		} else if at := cdnAddress(&url.URL{Scheme: b.Scheme, Host: b.Host, Path: "/"}); at != "" {
+			path = strings.TrimSuffix(at, "/") + path
+		} else {
+			out = append(out, c) // (not an address that is given to players: as it came)
+			continue
+		}
+		out = append(out, strings.Join(keep, ";")+"; Path="+path)
+	}
+	h["Set-Cookie"] = out
+}
+
 // send passes an answer on: the server's headers except what belongs to one connection.
 func send(w http.ResponseWriter, status int, h http.Header, data []byte) {
 	for k, vs := range h {
@@ -759,6 +806,7 @@ func servePlaylist(w http.ResponseWriter, status int, h http.Header, data []byte
 	} else if status >= 400 && own != nil {
 		data = own.hideLogin(data) // an error page (see hideLogin)
 	}
+	cookiesBack(h, base, own)
 	send(w, status, h, data)
 	return nil
 }
