@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -326,15 +327,28 @@ func TestCovHProxyNothingToStart(t *testing.T) {
 	wasFronts, wasVPN := fronts, vpnChanged
 	fronts = map[string]*front{}
 	mu.Unlock()
+	// The proxy part makes a file of its own from the number it is handed, so it is handed a number of its own
+	// (a copy of the descriptor), and that file is closed here. Handed the test's own number, two files owned
+	// one descriptor: the second was left to the collector, which closed the number later, when another test's
+	// connection had it ("bad file descriptor", now and then).
+	handed, err := syscall.Dup(int(names.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	wasFile, wasFD := namesFile, namesFD
 	t.Cleanup(func() {
 		mu.Lock()
 		fronts, vpnChanged = wasFronts, wasVPN
 		mu.Unlock()
+		if namesFD != nil && namesFD != wasFD {
+			namesFD.Close()
+		} else {
+			syscall.Close(handed) // (the proxy part never took it)
+		}
 		namesFile, namesFD = wasFile, wasFD
 	})
 	t.Setenv("COAXIAL_VPN_UP_AT", strconv.FormatInt(time.Now().Add(-100*time.Second).Unix(), 10))
-	t.Setenv("COAXIAL_NAMES_FD", strconv.Itoa(int(names.Fd())))
+	t.Setenv("COAXIAL_NAMES_FD", strconv.Itoa(handed))
 	t.Setenv("COAXIAL_NAMES_FILE", "")
 	stop, done := make(chan struct{}), make(chan int, 1)
 	go func() {
@@ -357,7 +371,7 @@ func TestCovHProxyNothingToStart(t *testing.T) {
 	if ago < 99 || ago > 110 {
 		t.Errorf("the VPN is taken to have come up %.0f s ago, want about 100", ago)
 	}
-	if namesFD == nil || int(namesFD.Fd()) != int(names.Fd()) {
+	if namesFD == nil || int(namesFD.Fd()) != handed {
 		t.Errorf("the names file handed over open was not taken")
 	}
 }
