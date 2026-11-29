@@ -65,6 +65,65 @@ func TestTSAskAnsweredWithHLSPlays(t *testing.T) {
 	}
 }
 
+// Two devices on such a channel share it. The first is on the channel's HLS; the second asks for the channel
+// as MPEG-TS and is sent to that HLS at once: the provider is not asked for the channel a second time, in either
+// form, so nobody is put off it where a provider allows a channel once.
+func TestTSAskAnsweredWithHLSIsShared(t *testing.T) {
+	const list = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:10\n#EXTINF:4,\nseg10.ts\n"
+	for _, c := range []struct {
+		how, id string
+		sentOn  bool // the provider sends the channel's HLS on to a session of its own, as most do
+	}{{"its HLS is a session the provider sends the player on to", "81", true}, {"its HLS is answered at the channel's own address", "82", false}} {
+		t.Run(c.how, func(t *testing.T) {
+			prov := newFakeProv(t, true, func(fp *fakeProv, w http.ResponseWriter, r *http.Request) bool {
+				switch r.URL.Path {
+				case "/live/realU/realP/" + c.id + ".m3u8":
+					if c.sentOn {
+						http.Redirect(w, r, "/hlsr/tok"+c.id+"/index.m3u8", 302)
+						return true
+					}
+				case "/live/realU/realP/" + c.id + ".ts", "/hlsr/tok" + c.id + "/index.m3u8":
+				default:
+					return false
+				}
+				w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+				io.WriteString(w, list)
+				return true
+			})
+			_, base := limFront(t, prov, "ts", "", advanced{})
+			asked := func(ending string) int { return prov.count(prov.hits, "/live/realU/realP/"+c.id+"."+ending) }
+			tune := func(dev string) {
+				t.Helper()
+				req, _ := http.NewRequest("GET", base+"/live/tv/easy/"+c.id+".ts", nil)
+				req.Header.Set("X-Dev", dev)
+				resp, err := devClient.Do(req)
+				if err != nil {
+					t.Fatalf("%s asking for the channel: %v", dev, err)
+				}
+				resp.Body.Close()
+				if resp.StatusCode != 302 || resp.Header.Get("Location") != "/live/tv/easy/"+c.id+".m3u8" {
+					t.Fatalf("%s was answered %d, Location %q; want 302 to the channel's HLS", dev, resp.StatusCode, resp.Header.Get("Location"))
+				}
+				if status, text, _ := playerGet(t, base, "/live/tv/easy/"+c.id+".m3u8"); status != 200 || !strings.HasPrefix(string(text), "#EXTM3U") {
+					t.Fatalf("%s at the channel's HLS: status %d, %q", dev, status, text)
+				}
+			}
+			tune("192.0.2.70")
+			if ts := asked("ts"); ts != 1 {
+				t.Fatalf("after the first device the provider had been asked for the channel as MPEG-TS %d time(s), want 1", ts)
+			}
+			hls := asked("m3u8")
+			tune("192.0.2.71")
+			if ts := asked("ts"); ts != 1 {
+				t.Errorf("a second device made the provider be asked for the channel as MPEG-TS again (%d times in all): the first device is on its HLS, the second is sent there at once", ts)
+			}
+			if c.sentOn && asked("m3u8") != hls {
+				t.Errorf("a second device opened the channel's HLS at the provider again (%d times, was %d): it shares the first one's session", asked("m3u8"), hls)
+			}
+		})
+	}
+}
+
 // A provider that answers MPEG-TS with MPEG-TS is not looked at twice: the stream starts as it always did.
 func TestTSAskAnsweredWithTSIsLeftAlone(t *testing.T) {
 	prov := newFakeProv(t, false, nil)

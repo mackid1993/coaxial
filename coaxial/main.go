@@ -1158,6 +1158,22 @@ func (vw *viewWatch) left(rd *reader, provider string, fed float64, waiting int)
 			rd.who, rd.id, quiet, now-vw.last, float64(waiting)/1048576, low, vw.lowAt, vw.gap, vw.gapAt, vw.slow, vw.slowAt, vw.dry)
 }
 
+// tsIsHLS: live channels (by channelKey) a provider answered with HLS when they were asked for as MPEG-TS. Kept
+// while a device is on the channel's HLS, so the next device shares it (see live). (mu)
+var tsIsHLS = map[string]bool{}
+
+// hlsAddress: a channel's HLS address at this proxy, from the address a player asked for it as MPEG-TS.
+func hlsAddress(orig string) string {
+	to, query, _ := strings.Cut(orig, "?")
+	if strings.HasSuffix(strings.ToLower(to), ".ts") {
+		to = to[:len(to)-3]
+	}
+	if to += ".m3u8"; query != "" {
+		to += "?" + query
+	}
+	return to
+}
+
 func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 	provider, uri := rt.f.base, rt.uri
 	if r.Method == "HEAD" { // always 200 here: asking the provider would open a connection
@@ -1179,6 +1195,27 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 	}
 	rt.f.agent(sent)
 	key, gone := channelKey(path, provider, uri), r.Context().Done()
+	// A channel the provider answers with HLS (see tsSource) that a device is on as HLS right now: this device
+	// is sent to that HLS at once and shares its session. Asking the provider for the channel as MPEG-TS once
+	// more would open it there a second time, which ends the first device's session where a provider allows a
+	// channel once.
+	if path != "/hls" {
+		mu.Lock()
+		hk := provider + " /live/" + rt.f.encU + "/" + rt.f.encP + "/" + channelID(uri) + ".m3u8"
+		s := sessions[hk]
+		if s == nil {
+			s = sessions[hk+" live"] // (a playlist the provider answers itself: see keepLive)
+		}
+		on := tsIsHLS[key] && s != nil && mono()-s.used <= s.held()
+		if !on {
+			delete(tsIsHLS, key)
+		}
+		mu.Unlock()
+		if on {
+			sendOn(w, r, hlsAddress(rt.orig))
+			return
+		}
+	}
 	mu.Lock()
 	ch := channels[key]
 	first := ch == nil
@@ -1310,16 +1347,12 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 	status, e, born, asked := ch.status, ch.refusal, ch.born, ch.asked
 	mu.Unlock()
 	if status != 200 && e != nil && e.hls { // the provider answered with HLS: the channel's HLS address, here
-		to, query, _ := strings.Cut(rt.orig, "?")
-		if strings.HasSuffix(strings.ToLower(to), ".ts") {
-			to = to[:len(to)-3]
-		}
-		if to += ".m3u8"; query != "" {
-			to += "?" + query
-		}
+		mu.Lock()
+		tsIsHLS[key] = true
+		mu.Unlock()
 		lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).
 			Msg("a provider answered a channel asked for as MPEG-TS with HLS; the player is sent to the channel's HLS")
-		sendOn(w, r, to)
+		sendOn(w, r, hlsAddress(rt.orig))
 		return
 	}
 	if status != 200 {
