@@ -39,31 +39,39 @@ const (
 //go:embed ui
 var uiFiles embed.FS
 
+// exit ends the program (a test puts its own in its place).
+var exit = os.Exit
+
 func main() {
 	mode := ""
 	if len(os.Args) > 1 {
 		mode = os.Args[1]
 	}
+	exit(mainCode(mode))
+}
+
+// mainCode: what the program does for its first argument, and the code it ends with.
+func mainCode(mode string) int {
 	switch mode {
 	case "":
 		code := runLauncher()
 		logFlush()
-		os.Exit(code)
+		return code
 	case "proxy":
 		stop, sig := make(chan struct{}), make(chan os.Signal, 1)
 		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 		go func() { <-sig; close(stop) }()
 		code := runProxy(os.Stdin, stop)
 		logFlush()
-		os.Exit(code)
+		return code
 	case "healthcheck":
-		os.Exit(healthcheck())
+		return healthcheck()
 	case "version":
 		fmt.Println(version)
-	default:
-		fmt.Fprintln(os.Stderr, "usage: coaxial [proxy | healthcheck | version]")
-		os.Exit(2)
+		return 0
 	}
+	fmt.Fprintln(os.Stderr, "usage: coaxial [proxy | healthcheck | version]")
+	return 2
 }
 
 // child: a program the launcher started.

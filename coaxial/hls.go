@@ -576,18 +576,6 @@ func cdnAddress(u *url.URL) string {
 	return "/__cdn/" + u.Scheme + "/" + host + path
 }
 
-// realAddress: the real address behind /__cdn/<scheme>/<server>/<path> ("" for anything else).
-func realAddress(local string) string {
-	m := realRe.FindStringSubmatch(local)
-	if m == nil {
-		return ""
-	}
-	if m[3] == "" {
-		m[3] = "/"
-	}
-	return strings.ToLower(m[1]) + "://" + m[2] + m[3] + m[4]
-}
-
 // rewritePlaylist points every address back at this proxy. Addresses on the provider's own server (own), however
 // written, come back to its port with the easy login, so the real one is never written into the playlist.
 // (A server the provider sends the player to gets its addresses as they are, under /__cdn/.)

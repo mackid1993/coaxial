@@ -116,8 +116,79 @@ func TestCovLMainVersion(t *testing.T) {
 	was := os.Args
 	defer func() { os.Args = was }()
 	os.Args = []string{"coaxial", "version"}
-	if out := cvlStdout(t, main); out != version+"\n" {
-		t.Errorf("coaxial version printed %q, want %q", out, version+"\n")
+	code := cvlExit(t)
+	if out := cvlStdout(t, main); out != version+"\n" || *code != 0 {
+		t.Errorf("coaxial version printed %q and ended with %d, want %q and 0", out, *code, version+"\n")
+	}
+}
+
+// cvlExit puts a stand-in in place of the program's exit for this test: the code main ends with (-1: it has not).
+func cvlExit(t *testing.T) *int {
+	t.Helper()
+	code, was := -1, exit
+	exit = func(c int) { code = c }
+	t.Cleanup(func() { exit = was })
+	return &code
+}
+
+// Started with no argument the program is the launcher, and ends with the launcher's code.
+func TestCovLMainIsTheLauncher(t *testing.T) {
+	was := os.Args
+	defer func() { os.Args = was }()
+	os.Args = []string{"coaxial"}
+	t.Setenv("COAXIAL_CONFIG", t.TempDir())
+	t.Setenv("COAXIAL_UI_PORT", strconv.Itoa(cvlBusyPort(t)))
+	code := cvlExit(t)
+	main()
+	if *code != 1 {
+		t.Errorf("coaxial with the page's port in use ended with %d, want 1", *code)
+	}
+}
+
+// "coaxial healthcheck" ends with the health check's code: 1 when the page does not answer.
+func TestCovLMainHealthcheck(t *testing.T) {
+	t.Setenv("COAXIAL_CONFIG", t.TempDir())
+	t.Setenv("COAXIAL_UI_PORT", strconv.Itoa(freePort(t)))
+	code := -1
+	if out := cvlStdout(t, func() { code = mainCode("healthcheck") }); code != 1 || out != "the web interface does not answer\n" {
+		t.Errorf("coaxial healthcheck with no page ended with %d and printed %q, want 1 and that the page does not answer", code, out)
+	}
+}
+
+// "coaxial proxy" reads its settings from standard input: with none it says so and ends with 2.
+func TestCovLMainProxyWithoutSettings(t *testing.T) {
+	log := captureLog(t)
+	was := os.Stdin
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	os.Stdin = r
+	defer func() { os.Stdin = was; r.Close() }()
+	if code := mainCode("proxy"); code != 2 {
+		t.Errorf("coaxial proxy with no settings ended with %d, want 2", code)
+	}
+	if !strings.Contains(log.String(), "the proxy part could not read its settings") {
+		t.Errorf("the log does not say the settings could not be read: %s", log.String())
+	}
+}
+
+// Anything else is answered with how the program is used, and 2.
+func TestCovLMainUnknownArgument(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	was := os.Stderr
+	os.Stderr = w
+	code := mainCode("nonsense")
+	os.Stderr = was
+	w.Close()
+	said, _ := io.ReadAll(r)
+	r.Close()
+	if code != 2 || !strings.Contains(string(said), "usage: coaxial [proxy | healthcheck | version]") {
+		t.Errorf("coaxial nonsense ended with %d and said %q, want 2 and how it is used", code, said)
 	}
 }
 

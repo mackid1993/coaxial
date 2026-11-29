@@ -118,6 +118,5 @@ func FuzzPlaylist(f *testing.F) {
 			fr.swap(u)
 		}
 		cdnTarget(base, base, text)
-		realAddress(base)
 	})
 }

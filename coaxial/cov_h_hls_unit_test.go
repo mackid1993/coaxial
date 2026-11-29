@@ -190,11 +190,6 @@ func TestCovHPlaylistSmallRules(t *testing.T) {
 	if got := cdnAddress(cvhURL(t, "http://someone:secret@198.51.100.1")); got != "/__cdn/http/someone:secret@198.51.100.1/" {
 		t.Errorf("an address with a login in its server name and no path came out as %q", got)
 	}
-	for in, want := range map[string]string{"/__cdn/HTTP/198.51.100.1": "http://198.51.100.1/", "/__cdn/https/198.51.100.1/a/b.ts?x=1": "https://198.51.100.1/a/b.ts?x=1", "/other": ""} {
-		if got := realAddress(in); got != want {
-			t.Errorf("the real address behind %s is given as %q, want %q", in, got, want)
-		}
-	}
 	if s := (&session{}); s.stood(mono()) {
 		t.Errorf("a session never read counts as standing still")
 	}
