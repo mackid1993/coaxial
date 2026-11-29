@@ -39,6 +39,10 @@ TestCheckELF 0.00
 TestChooseProgram 0.09
 TestClockUntouchedHLSBridge 7.52
 TestClockUntouchedLive 17.34
+TestCovF2BridgeLetGoWhenNoPieceComes 33.00
+TestCovF2FilmCutBeforeItsServerAnswered 1.00
+TestCovF2HeadOfListsServerUnreachable 0.10
+TestCovF2PieceBrokenInTheReadThatBroughtBytes 1.00
 TestCovGAllowPings 0.00
 TestCovGAutoUpdateNotFetched 3.00
 TestCovGCheckELFOtherMachines 0.00
