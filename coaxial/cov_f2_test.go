@@ -50,7 +50,7 @@ func TestCovF2FilmCutBeforeItsServerAnswered(t *testing.T) {
 	first := make(chan result, 1)
 	go func() {
 		req, _ := http.NewRequest("GET", base+"/movie/tv/easy/901.mkv", nil)
-		req.Header.Set("X-Dev", "192.0.2.31")
+		req.Header.Set("X-Dev", "192.0.2.231")
 		resp, err := devClient.Do(req)
 		if err != nil {
 			first <- result{0, err}
@@ -62,7 +62,7 @@ func TestCovF2FilmCutBeforeItsServerAnswered(t *testing.T) {
 	if !cvf2Wait(5*time.Second, func() bool { return asked1.Load() == 1 }) {
 		t.Fatalf("the provider was not asked for the first film")
 	}
-	second := ask(t, base, "192.0.2.31", "/movie/tv/easy/902.mkv")
+	second := ask(t, base, "192.0.2.231", "/movie/tv/easy/902.mkv")
 	defer second.Body.Close()
 	if second.StatusCode != 200 {
 		t.Fatalf("the film the device asked for next: %d %q, want 200", second.StatusCode, body(second))
@@ -79,7 +79,7 @@ func TestCovF2FilmCutBeforeItsServerAnswered(t *testing.T) {
 		t.Errorf("the provider was asked for the second film %d times, want 1", fp.count(fp.hits, "/movie/realU/realP/902.mkv"))
 	}
 	if !cvf2Wait(5*time.Second, func() bool {
-		return len(linesWith(log.String(), "the request was called off", "192.0.2.31")) > 0
+		return len(linesWith(log.String(), "the request was called off", "192.0.2.231")) > 0
 	}) {
 		t.Errorf("the log has no line saying the cut film's request was called off")
 	}
@@ -94,7 +94,7 @@ func TestCovF2HeadOfListsServerUnreachable(t *testing.T) {
 	fp.srv.CloseClientConnections()
 	fp.srv.Close() // (nothing listens there now)
 	req, _ := http.NewRequest("HEAD", base+"/player_api.php?username=tv&password=easy", nil)
-	req.Header.Set("X-Dev", "192.0.2.32")
+	req.Header.Set("X-Dev", "192.0.2.232")
 	resp, err := devClient.Do(req)
 	if err != nil {
 		t.Fatalf("HEAD of the lists: %v", err)

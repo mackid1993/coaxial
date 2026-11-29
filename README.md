@@ -412,8 +412,14 @@ relies on, such as `iptables` and `openvpn`, come from the image and change only
 - **Changing channel.** A channel nobody is on any more is let go before the next one is asked for, and the provider
   gets a tenth of a second to see it, so one-connection accounts can change channel. A channel in its first seconds is
   kept for 0.4 seconds after its last reader leaves, because players often hang up and ask again while tuning.
-- **Slow devices.** A device that falls more than 16 MB behind for 15 seconds, or 64 MB at any moment, is cut off, so
-  it cannot hold memory without end. Up to 100 live streams are sent at once, all channels together.
+- **Pausing, and slow devices.** A device that is alone on its channel and stops reading, such as a paused player,
+  is not cut off: Coaxial stops reading the provider until the device carries on, as happens straight at a
+  provider. How long a provider keeps such a connection is up to the provider. With two or more devices on a
+  channel, one that falls more than 16 MB behind for 15 seconds, or 64 MB at any moment, is cut off, so it cannot
+  hold the others up. Up to 100 live streams are sent at once, all channels together.
+- **Radio and other streams that are not MPEG-TS.** A radio channel that is plain audio keeps its audio type and is
+  sent as plain audio. A live channel in another container is not shared from the middle, where a second device
+  would get no header: that device gets a provider connection of its own.
 - **Redirects stay inside the VPN.** When a provider sends a player to another server, Coaxial rewrites the address so
   the player comes back to Coaxial for it. Addresses in playlists, logos and posters in the provider's lists, and the
   pictures in the guide are pointed back the same way. Coaxial refuses such an address if it leads to this machine or
@@ -425,6 +431,10 @@ relies on, such as `iptables` and `openvpn`, come from the image and change only
 - **Movies, series, catch-up and the guide** are passed on as they come, seeking included. Older apps that log in
   through `panel_api.php` work too. Certificates are not checked, as most players do not check them either.
 - **Xtream logins only.** A provider's ready-made M3U link (`get.php`) is refused: its addresses skip the VPN.
+- **What cannot be passed on.** Two things a player can do straight at a provider do not work through Coaxial,
+  because the networking code it is built on refuses them: a server that answers in the old Shoutcast way
+  (`ICY 200 OK`), and a channel the provider sends on to an address that is not http or https, such as
+  `rtmp://`. Both are rare.
 - **If the VPN fails.** If the VPN program stops before it has connected, the web page stays up and the VPN is started
   again after 30 seconds. If it stops after it had connected, Coaxial exits so that Docker restarts the container.
 - **Kept apart.** The part that talks to your providers runs as an unprivileged user and is never given the VPN
