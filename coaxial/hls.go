@@ -20,8 +20,6 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf16"
-
-	"github.com/rs/zerolog"
 )
 
 var errNotHLS = errors.New("not joinable HLS")
@@ -173,12 +171,6 @@ func hlsSource(start, agent string, via http.RoundTripper) source {
 		var pub numbering
 		var rn *renumber
 		var sent []string // names of the newest 60 pieces
-		// Where a piece's clock starts over (a 24/7 channel's next episode), the MPEG-TS made here carries it on,
-		// with the same clockFix as a provider's own MPEG-TS (tsSource): recorders read a clock that starts over
-		// as time going backwards. Pieces whose clock runs on are handed on unchanged.
-		var clk clockFix
-		clk.tag = func(e *zerolog.Event) *zerolog.Event { return e.Str("channel", ch.id) }
-		var passed int64 // bytes handed on so far
 		for {
 			began := mono()
 			var at string
@@ -295,10 +287,6 @@ func hlsSource(start, agent string, via http.RoundTripper) source {
 					rn.part = nil
 					data = rn.apply(data)
 				}
-				if data = clk.fix(data, passed); len(data) == 0 {
-					continue
-				}
-				passed += int64(len(data))
 				var parts [][]byte // whole 188-byte packets
 				for j := 0; j < len(data); j += 65424 {
 					parts = append(parts, data[j:min(j+65424, len(data))])

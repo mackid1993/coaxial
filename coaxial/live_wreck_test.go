@@ -20,19 +20,20 @@ import (
 // The live MPEG-TS path, fed the worst things real providers do, and held to what a viewer experiences.
 // live_rough_test.go sends packets with no programme in them down one connection that never ends. Here the
 // channel is a real one (program tables, H.264 video with keyframes, sound, PCR, PTS and DTS), so the code
-// that keeps the clock running on is exercised too, and the provider behaves as the incidents in AGENTS.md
-// say providers do:
+// that joins a stream asked for again on to the old one is exercised too, and the provider behaves as the
+// incidents in AGENTS.md say providers do:
 //
 //   - it ends the connection in the middle of a lump, once and again, and its new connection starts some
 //     seconds back; it answers 404 or 503 for a while after a drop; its new connection sends nothing at first;
-//   - its clock starts over near zero in the middle of a connection (a 24/7 channel's next episode), leaps
-//     ahead, or wraps after 26 hours;
+//   - its clock wraps after 26 hours, or starts over near zero in the middle of a connection (a 24/7
+//     channel's next episode) shortly before a drop;
 //   - twelve devices come and go on the channel around one that stays;
 //   - feeds made from a seed: lump sizes, pauses, where reads end, when and how the provider drops.
 //
 // What is measured is what the viewer gets: the provider's bytes, in order, wherever the design passes them
-// through; how late each byte is; whether the clock it is sent ever steps back or leaps; seconds of video in
-// hand at a player; how long video stops against how long the provider itself stopped.
+// through; how late each byte is; whether the clock it is sent steps back or leaps anywhere the provider's
+// own clock did not; seconds of video in hand at a player; how long video stops against how long the provider
+// itself stopped.
 //
 // What the design gives, and these tests hold it to no more than that:
 //   - a watched channel whose connection ends after reopenAfter seconds or more is asked for again at once;
@@ -41,11 +42,8 @@ import (
 //   - a stream asked for again is joined on at its first keyframe past the clock already passed on, on the
 //     188-byte grid (a packet the drop cut short is filled out);
 //   - a joiner is handed at once about joinSeconds of video, from a keyframe on;
-//   - after a clock jump only whole packets are passed on, and a few frames are held until it is known
-//     whether the provider is sending video again (replay.go);
-//   - a read that ends inside the first bytes of the very packet the clock jumps in lets that one packet
-//     through on the provider's clock (see track in main.go, and TestClockFixNoWorse). The feeds here keep
-//     reads from ending there, so that everything else can be held to an exact rule.
+//   - the provider's timestamps are passed on as they are: where its clock starts over, the clock a device
+//     is sent starts over too (see clock_untouched_test.go).
 //
 // The scenes run side by side (the drops need reopenAfter seconds each before anything happens).
 // COAXIAL_ROUGH_SEED=<n> sends the seeded feeds of an earlier run again; COAXIAL_ROUGH_LONG=1 adds more and
@@ -54,7 +52,8 @@ import (
 const (
 	wreckLate = 750 * time.Millisecond // how long after the provider sent a byte a device watching may be sent it
 	wreckFPS  = 25
-	wreckGOP  = 50 // frames from one keyframe to the next: 2 s
+	wreckGOP  = 50             // frames from one keyframe to the next: 2 s
+	tsWrap    = int64(1) << 33 // where the 33-bit stream clock goes round
 )
 
 func wreckLong() bool { v := os.Getenv("COAXIAL_ROUGH_LONG"); return v != "" && v != "0" }
@@ -210,7 +209,7 @@ func wreckLumps(until float64) []float64 {
 
 // wreckLive: a live channel. The opening burst is burst seconds of video; every later lump brings the channel
 // up to lead seconds past the time it is sent at, in 64 KB writes. A place in apart, when given, is sent in a
-// write of its own a moment after the one before it (see the last rule at the top of this file).
+// write of its own a moment after the one before it.
 func wreckLive(s *wreckStream, burst, lead float64, lumps []float64, apart ...int) *wreckFeed {
 	fd := &wreckFeed{wreckStream: s}
 	from := 0
@@ -492,19 +491,10 @@ func (v *wreckView) player(start time.Time) *leadView {
 // ---------------------------------------------------------------------------
 
 // wreckDiffer: the first byte at which what a device was sent differs from the provider's bytes (want, which
-// start at a packet); -1: none, as far as the shorter of the two goes. stamps: timestamp fields are not compared.
-func wreckDiffer(got, want []byte, stamps bool) int {
+// start at a packet); -1: none, as far as the shorter of the two goes. Timestamps are compared like any other byte.
+func wreckDiffer(got, want []byte) int {
 	n := min(len(got), len(want))
 	a, b := got[:n], want[:n]
-	if stamps {
-		a, b = append([]byte(nil), a...), append([]byte(nil), b...)
-		for _, s := range ecStamps(b) {
-			if s.field+5 <= n {
-				copy(a[s.field:s.field+5], make([]byte, 5))
-				copy(b[s.field:s.field+5], make([]byte, 5))
-			}
-		}
-	}
 	if bytes.Equal(a, b) {
 		return -1
 	}
@@ -526,9 +516,9 @@ type wreckSeg struct {
 // connection by connection. The first connection's bytes come through as they are. Each later one (the
 // channel was asked for again) is joined on at one of its keyframes: the first one past the video already
 // sent, or the first one it has, if that is later. A packet a drop cut short is filled out with 0xff first
-// (fills: where those packets are), or, once the clock has jumped, was never passed on. From the join on,
-// again, every byte of it, in order. ok=false: an error was reported and the rest could not be followed.
-func wreckFollow(t *testing.T, s *wreckStream, sends []wreckSend, read []byte, stamps bool) (segs []wreckSeg, fills []int, ok bool) {
+// (fills: where those packets are). From the join on, again, every byte of it, in order. ok=false: an error
+// was reported and the rest could not be followed.
+func wreckFollow(t *testing.T, s *wreckStream, sends []wreckSend, read []byte) (segs []wreckSeg, fills []int, ok bool) {
 	t.Helper()
 	type conn struct{ id, from, to int }
 	var conns []conn
@@ -560,7 +550,7 @@ func wreckFollow(t *testing.T, s *wreckStream, sends []wreckSend, read []byte, s
 			got := -1
 			for f := first; f < len(s.frames) && s.frames[f] < c.to; f = s.nextKey(f + 1) {
 				w := s.data[s.frames[f]:min(c.to, s.frames[f]+6*188)]
-				if pos+len(w) <= len(read) && wreckDiffer(read[pos:pos+len(w)], w, stamps) < 0 {
+				if pos+len(w) <= len(read) && wreckDiffer(read[pos:pos+len(w)], w) < 0 {
 					got = f
 					break
 				}
@@ -583,7 +573,7 @@ func wreckFollow(t *testing.T, s *wreckStream, sends []wreckSend, read []byte, s
 		}
 		want, have, last := s.data[start:c.to], read[pos:], i == len(conns)-1
 		n := len(want)
-		switch d := wreckDiffer(have, want, stamps); {
+		switch d := wreckDiffer(have, want); {
 		case d < 0 && len(have) >= len(want):
 		case d < 0 && last && len(have) >= len(want)-187: // (the start of a packet whose rest never came)
 			n = len(have)
@@ -591,11 +581,6 @@ func wreckFollow(t *testing.T, s *wreckStream, sends []wreckSend, read []byte, s
 			t.Errorf("connection %d sent %d bytes from where the device was joined on; the device was sent %d of them", c.id, len(want), len(have))
 			return
 		default:
-			// (after a clock jump only whole packets are passed on: the start of the packet a drop cut short is not)
-			if e := len(want) - (pos+len(want))%188; !last && e >= 0 && d >= e {
-				n = e
-				break
-			}
 			t.Errorf("the device was not sent what the provider sent: the first difference is at byte %d of the stream (packet %d), byte %d of what the device read",
 				start+d, (start+d)/188, pos+d)
 			return
@@ -655,11 +640,10 @@ type wreckOwed struct {
 }
 
 // wreckOwedOf: what the device is owed for each write of the provider's that it was sent the end of.
-// skip: writes that end at these places in the stream are left out.
-func wreckOwedOf(segs []wreckSeg, sends []wreckSend, skip func(off int) bool) (owed []wreckOwed) {
+func wreckOwedOf(segs []wreckSeg, sends []wreckSend) (owed []wreckOwed) {
 	for _, sg := range segs {
 		for _, x := range sends {
-			if x.conn == sg.conn && x.to > sg.from && x.to <= sg.to+187 && (skip == nil || !skip(x.to)) {
+			if x.conn == sg.conn && x.to > sg.from && x.to <= sg.to+187 {
 				owed = append(owed, wreckOwed{x.at, sg.at + x.to - sg.from})
 			}
 		}
@@ -686,12 +670,14 @@ func wreckWorst(owed []wreckOwed, marks []wreckMark) (worst time.Duration, at, n
 	return
 }
 
-// wreckClockRuns: the clock in what a device was sent runs on. Every packet is on the 188-byte grid. The PCR
-// never steps back and never leaps (it comes with every frame, 40 ms apart); no decode time steps back more
-// than 50 ms; no PTS more than 1 s (pictures are shown in another order than sent). A step ahead is allowed
-// only at joins: the places where a stream asked for again was joined on, where the provider's own drop left
-// video out. fills: packets a drop cut short (their timestamps may be cut too).
-func wreckClockRuns(t *testing.T, out []byte, joins, fills []int) {
+// wreckClockRuns: the clock in what a device was sent runs on wherever the provider's own did. Every packet
+// is on the 188-byte grid. The PCR never steps back and never leaps (it comes with every frame, 40 ms apart);
+// no decode time steps back more than 50 ms; no PTS more than 1 s (pictures are shown in another order than
+// sent). A step ahead is allowed only at joins: the places where a stream asked for again was joined on, where
+// the provider's own drop left video out. fills: packets a drop cut short (their timestamps may be cut too).
+// own: where the provider's own clock starts over in its stream (see wreckOwn): that is passed on as it is, so
+// each clock's one step across such a place is the provider's and is not judged.
+func wreckClockRuns(t *testing.T, out []byte, joins, fills, own []int) {
 	t.Helper()
 	off := 0
 	for i := 0; i+188 <= len(out); i += 188 {
@@ -725,9 +711,15 @@ func wreckClockRuns(t *testing.T, out []byte, joins, fills []int) {
 		case 'P':
 			back, ahead = -1, 0.3
 		}
-		joined := false
+		joined, owned := false, false
 		for _, j := range joins {
 			joined = joined || (from < j && j <= at)
+		}
+		for _, j := range own {
+			owned = owned || (from < j && j <= at)
+		}
+		if owned {
+			continue
 		}
 		if d := ecDiff(vals[k], p); d < back || (d > ahead && !joined) {
 			if n++; n <= 4 {
@@ -741,30 +733,6 @@ func wreckClockRuns(t *testing.T, out []byte, joins, fills []int) {
 	}
 }
 
-// wreckSpacing: every PTS and DTS is as far from the PCR before it as the provider sent it (sound and
-// picture stay together, and with the clock).
-func wreckSpacing(t *testing.T, in, out []byte) {
-	t.Helper()
-	a, b := ecStamps(in), ecStamps(out)
-	if len(a) != len(b) {
-		t.Errorf("the provider sent %d timestamps, the device was sent %d", len(a), len(b))
-		return
-	}
-	pa, pb, n := int64(-1), int64(-1), 0
-	for k := range a {
-		if a[k].kind == 'C' {
-			pa, pb = a[k].v, b[k].v
-		} else if pa >= 0 && ecDiff(a[k].v, pa) != ecDiff(b[k].v, pb) {
-			if n++; n <= 3 {
-				t.Errorf("at byte %d a timestamp on PID %d is %+.3f s from the PCR; the provider sent it %+.3f s from it", b[k].at, b[k].pid, ecDiff(b[k].v, pb), ecDiff(a[k].v, pa))
-			}
-		}
-	}
-	if n > 3 {
-		t.Errorf("... %d such timestamps in all", n)
-	}
-}
-
 // ---------------------------------------------------------------------------
 // One device watching through it all
 // ---------------------------------------------------------------------------
@@ -775,6 +743,20 @@ type wreckRun struct {
 	v   *wreckView
 	end float64
 	err error
+	own int // how many times the provider's own clock started over in what the device was sent (set by checked)
+}
+
+// wreckOwn: where, in what a device read, the provider's own clock starts over: the start of each later part
+// of the stream that the device was sent.
+func wreckOwn(s *wreckStream, segs []wreckSeg) (own []int) {
+	for _, f := range s.parts[1:] {
+		for _, sg := range segs {
+			if at := s.frames[f]; sg.from <= at && at < sg.to {
+				own = append(own, sg.at+at-sg.from)
+			}
+		}
+	}
+	return
 }
 
 // wreckGo: one device watches for end seconds or until its stream ends (end 0: until the provider has sent
@@ -804,8 +786,8 @@ func wreckGo(t *testing.T, p *wreckProv, end float64) *wreckRun {
 }
 
 // checked: the device was sent the provider's bytes (wreckFollow), none of them late, on a clock that runs
-// on. asks: how many times the provider may have been asked (nil: not checked).
-func (r *wreckRun) checked(t *testing.T, asks []int, stamps bool, skip func(off int) bool) []wreckSeg {
+// on wherever the provider's own did. asks: how many times the provider may have been asked (nil: not checked).
+func (r *wreckRun) checked(t *testing.T, asks []int) []wreckSeg {
 	t.Helper()
 	if r.err != nil {
 		t.Fatalf("asking for the channel: %v", r.err)
@@ -823,14 +805,14 @@ func (r *wreckRun) checked(t *testing.T, asks []int, stamps bool, skip func(off 
 	if asks != nil && !slices.Contains(asks, len(asked)) {
 		t.Errorf("the provider was asked %d times (at %.1f s), want %v", len(asked), asked, asks)
 	}
-	segs, fills, ok := wreckFollow(t, p.fd.wreckStream, sends, v.read, stamps)
+	segs, fills, ok := wreckFollow(t, p.fd.wreckStream, sends, v.read)
 	if !ok || t.Failed() {
 		t.Logf("the video frames the device was sent (%d a second, by their number in the channel): %s", wreckFPS, wreckSeen(p.fd.wreckStream, v.read))
 	}
 	if !ok {
 		t.FailNow()
 	}
-	worst, at, never := wreckWorst(wreckOwedOf(segs, sends, skip), v.marks)
+	worst, at, never := wreckWorst(wreckOwedOf(segs, sends), v.marks)
 	gapP, gapV := time.Duration(0), time.Duration(0)
 	for k := 1; k < len(sends); k++ {
 		gapP = max(gapP, sends[k].at.Sub(sends[k-1].at))
@@ -854,7 +836,9 @@ func (r *wreckRun) checked(t *testing.T, asks []int, stamps bool, skip func(off 
 	for _, sg := range segs[1:] {
 		joins = append(joins, sg.at)
 	}
-	wreckClockRuns(t, v.read, joins, fills)
+	own := wreckOwn(p.fd.wreckStream, segs)
+	r.own = len(own)
+	wreckClockRuns(t, v.read, joins, fills, own)
 	return segs
 }
 
@@ -887,7 +871,7 @@ func (r *wreckRun) askedAgain(t *testing.T, segs []wreckSeg, outage float64) {
 }
 
 // smooth: a player on the device never ran out of video (it starts once it holds 2 s) and never held under a
-// second when a lump came.
+// second when a lump came. Its clock went back only where the provider's own started over (after checked).
 func (r *wreckRun) smooth(t *testing.T) {
 	t.Helper()
 	lv := r.v.player(r.p.start)
@@ -903,21 +887,21 @@ func (r *wreckRun) smooth(t *testing.T) {
 	if stalls > 0 {
 		t.Errorf("a player ran out of video %d times (%.1f s)", stalls, stalled)
 	}
-	if lv.back > 0 {
-		t.Errorf("the stream's clock went backwards %d times", lv.back)
+	if lv.back > r.own {
+		t.Errorf("the stream's clock went backwards %d times; the provider's own started over %d times", lv.back, r.own)
 	}
 }
 
 // playsOn: after an outage on the provider's side a player has video again (it may have run dry meanwhile:
-// the provider had none to send), with no step back.
+// the provider had none to send), with no step back but the provider's own (after checked).
 func (r *wreckRun) playsOn(t *testing.T, within float64) {
 	t.Helper()
 	lv := r.v.player(r.p.start)
 	first, least, stalls, stalled := lv.play(2, 1, r.end)
 	t.Logf("a player: first video %.1f s after asking, fewest seconds in hand when a lump came %.1f, %d stalls (%.1f s), video left out at joins %.1f s",
 		first, least, stalls, stalled, lv.skips)
-	if lv.back > 0 {
-		t.Errorf("the stream's clock went backwards %d times", lv.back)
+	if lv.back > r.own {
+		t.Errorf("the stream's clock went backwards %d times; the provider's own started over %d times", lv.back, r.own)
 	}
 	if n := len(lv.t); n == 0 || lv.t[n-1] < r.end-within {
 		t.Errorf("no video in the last %.0f s", within)
@@ -1019,7 +1003,7 @@ func wreckDropScenes() []wreckScene {
 		// channel again at once: the viewer notices nothing but the few frames up to the next keyframe.
 		drop("drop, served again at once", 50, func(p *wreckProv) { p.drops = []wreckDrop{{at: 33}} },
 			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{2}, false, nil)
+				segs := r.checked(t, []int{2})
 				r.askedAgain(t, segs, 0)
 				r.smooth(t)
 			}),
@@ -1028,7 +1012,7 @@ func wreckDropScenes() []wreckScene {
 		// until the next lump comes.
 		drop("drop, twice on one channel", 74, func(p *wreckProv) { p.drops = []wreckDrop{{at: 31}, {at: 64.5, clean: true}} },
 			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{3}, false, nil)
+				segs := r.checked(t, []int{3})
 				r.askedAgain(t, segs, 0)
 				r.smooth(t)
 			}),
@@ -1036,14 +1020,14 @@ func wreckDropScenes() []wreckScene {
 		// 2, 3 and 5 s: the fourth ask is served.
 		drop("drop, then 404 for 7 s", 58, func(p *wreckProv) { p.drops, p.refuse, p.refuseFor = []wreckDrop{{at: 33}}, 404, 7 },
 			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{5}, false, nil)
+				segs := r.checked(t, []int{5})
 				r.askedAgain(t, segs, 7)
 				r.playsOn(t, 8)
 			}),
 		// A server error for 18 s: the sixth ask, 20 s after the drop, is served.
 		drop("drop, then 503 for 18 s", 67, func(p *wreckProv) { p.drops, p.refuse, p.refuseFor = []wreckDrop{{at: 33}}, 503, 18 },
 			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{6}, false, nil)
+				segs := r.checked(t, []int{6})
 				r.askedAgain(t, segs, 18)
 				r.playsOn(t, 8)
 			}),
@@ -1051,7 +1035,7 @@ func wreckDropScenes() []wreckScene {
 		// reopenWait), not given up on.
 		drop("drop, then a new connection quiet for 8 s", 56, func(p *wreckProv) { p.drops, p.quietEach = []wreckDrop{{at: 33}}, 8 },
 			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{2}, false, nil)
+				segs := r.checked(t, []int{2})
 				r.askedAgain(t, segs, 0)
 				r.playsOn(t, 8)
 			}),
@@ -1059,7 +1043,7 @@ func wreckDropScenes() []wreckScene {
 		// on after twice reopenWait, about when video comes; if it was, the next ask, 2 s later, has video.
 		drop("drop, then no video for 10 s", 60, func(p *wreckProv) { p.drops, p.quietAll = []wreckDrop{{at: 33}}, 10 },
 			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{2, 3}, false, nil)
+				segs := r.checked(t, []int{2, 3})
 				if len(segs) > 1 {
 					resumed := 0.0
 					for _, m := range r.v.marks {
@@ -1085,7 +1069,7 @@ func wreckDropScenes() []wreckScene {
 			r := wreckGo(t, p, 30)
 			time.Sleep(3 * time.Second)
 			return func(t *testing.T) {
-				r.checked(t, []int{1}, false, nil)
+				r.checked(t, []int{1})
 				sent := r.p.sends[len(r.p.sends)-1]
 				if len(r.v.read) != sent.to {
 					t.Errorf("the provider sent %d bytes before its drop, the device was sent %d", sent.to, len(r.v.read))
@@ -1097,63 +1081,31 @@ func wreckDropScenes() []wreckScene {
 		}},
 	}
 	// A 24/7 channel moves on to its next episode (its clock starts over), and 12 s later the provider drops
-	// it. The new connection is on the new episode's clock; the viewer's clock carries on through both.
+	// it. The clock's new start is passed on as the provider sent it. The new connection is on the new episode's
+	// clock, as is the last clock passed on, so it is joined on like any other: at its first keyframe past it.
 	out = append(out, wreckScene{"drop after an episode change", func(t *testing.T) func(*testing.T) {
 		s := wreckBuild(8, wreckPart{secs: 40, clock: 5000}, wreckPart{secs: 60, clock: 0.7, file: true})
 		jump := s.frames[s.parts[1]]
 		p := &wreckProv{fd: wreckLive(s, 12, 16, wreckLumps(54), s.stamped(s.parts[1])), back: 12, drops: []wreckDrop{{at: 33}}}
 		r := wreckGo(t, p, 56)
 		return func(t *testing.T) {
-			segs := r.checked(t, []int{2}, true, func(off int) bool { return off > jump && off < s.frames[s.parts[1]+7] })
+			segs := r.checked(t, []int{2})
 			r.askedAgain(t, segs, 0)
 			if n := min(jump, len(r.v.read)); !bytes.Equal(r.v.read[:n], s.data[:n]) {
 				t.Errorf("the stream was changed before its clock started over")
 			}
-			r.smooth(t)
-		}
-	}})
-	// The same, but the drop comes 2 s of video after the change, so the new connection's opening burst starts
-	// in the old episode, on the old clock, and runs through the change again. That is not joined on at a
-	// keyframe: the clock code sees video it has passed on come again and leaves it out, frame for frame
-	// (replay.go). The viewer carries on with the very frame the drop cut off: no frame of the channel left
-	// out, none sent twice but that one, on a clock that never steps.
-	out = append(out, wreckScene{"drop just after an episode change", func(t *testing.T) func(*testing.T) {
-		s := wreckBuild(9, wreckPart{secs: 46, clock: 5000}, wreckPart{secs: 54, clock: 0.7, file: true})
-		p := &wreckProv{fd: wreckLive(s, 12, 16, wreckLumps(54), s.stamped(s.parts[1])), back: 12, drops: []wreckDrop{{at: 33}}}
-		r := wreckGo(t, p, 56)
-		return func(t *testing.T) {
-			if r.err != nil || r.v.status != 200 {
-				t.Fatalf("asking for the channel: %v, status %d", r.err, r.v.status)
+			if r.own != 1 {
+				t.Errorf("the device was sent the place where the provider's clock starts over %d times, want once", r.own)
 			}
-			if len(p.asks) != 2 || len(p.dropped) != 1 || p.asks[1]-p.dropped[0] > dropGap+1 {
-				t.Fatalf("the provider dropped the channel at %.1f s and was asked at %.1f s, want twice, the second time at once", p.dropped, p.asks)
-			}
-			runs, at := wreckRuns(s, r.v.read)
-			sent := p.sends[len(p.sends)-1]
-			t.Logf("the video frames the device was sent: %s; the provider's last write ended in frame %d", wreckSeen(s, r.v.read), s.frameOf(sent.to-1))
-			if len(runs) != 2 || runs[0][0] != 0 || (runs[1][0] != runs[0][1] && runs[1][0] != runs[0][1]+1) || runs[1][1] < s.frameOf(sent.to-1)-1 {
-				t.Errorf("want every frame of the channel once, in order, and at most the one the drop cut off twice")
-			}
-			var owed []wreckOwed
-			for _, x := range p.sends {
-				if f := s.frameOf(x.to-1) - 1; x.conn == 2 && f > runs[0][1] {
-					owed = append(owed, wreckOwed{x.at, at[f] + 188})
-				}
-			}
-			if worst, where, never := wreckWorst(owed, r.v.marks); worst > wreckLate || never > 0 || len(owed) == 0 {
-				t.Errorf("video was held: of %d writes of new video after the drop, the worst reached the device %d ms later (at byte %d) and %d never did", len(owed), worst.Milliseconds(), where, never)
-			}
-			wreckClockRuns(t, r.v.read, nil, nil)
 			r.smooth(t)
 		}
 	}})
 	if wreckLong() {
 		out = append(out,
-			// (the channel is 36 s further on when it plays again: more than the 30 s the clock code takes for a
-			// jump, so the viewer's clock carries on as if nothing were missing; timestamps are not compared)
+			// (the channel is 36 s further on when it plays again: the clock steps ahead that far at the join)
 			drop("drop, then 404 for 40 s", 90, func(p *wreckProv) { p.drops, p.refuse, p.refuseFor = []wreckDrop{{at: 33}}, 404, 40 },
 				func(t *testing.T, r *wreckRun) {
-					segs := r.checked(t, []int{8}, true, nil)
+					segs := r.checked(t, []int{8})
 					r.askedAgain(t, segs, 40)
 					r.playsOn(t, 8)
 				}))
@@ -1164,26 +1116,30 @@ func wreckDropScenes() []wreckScene {
 // ---- clocks ----
 
 // wreckClockScene: a stream sent in lumps, quickly (what matters is the order of the bytes and where reads
-// end, not the pauses). cut: a write ends this many bytes into the first packet of the second part that
-// carries timestamps, and the rest comes 300 ms later (-1: no such write; that packet then comes in the
-// middle of a lump, or, with edge, at the start of one).
-func wreckClockScene(name string, cut int, edge bool, parts ...wreckPart) wreckScene {
+// end, not the pauses). It reaches a device byte for byte.
+func wreckClockScene(name string, parts ...wreckPart) wreckScene {
 	return wreckScene{name, func(t *testing.T) func(*testing.T) {
 		s := wreckBuild(uint64(len(name)), parts...)
-		plan, jump, hold := wreckClockPlan(s, cut, edge)
-		p := &wreckProv{fd: wreckPlanned(s, plan)}
+		p := &wreckProv{fd: wreckPlanned(s, wreckClockPlan(s, -1, false))}
 		r := wreckGo(t, p, 0)
-		return func(t *testing.T) { wreckClockChecks(t, r, s, jump, hold) }
+		return func(t *testing.T) {
+			r.checked(t, []int{1})
+			if !bytes.Equal(r.v.read, s.data) {
+				t.Errorf("the stream was not passed on byte for byte (%d bytes sent, %d arrived)", len(s.data), len(r.v.read))
+			}
+		}
 	}}
 }
 
-// wreckClockPlan: 8 s of the stream at once, then 3.5 s of it every 350 ms. jump: where the second part
-// starts (-1: one part); hold: where the frames that may be held after it end.
-func wreckClockPlan(s *wreckStream, cut int, edge bool) (plan []roughStep, jump, hold int) {
-	jump, hold = -1, -1
+// wreckClockPlan: 8 s of the stream at once, then 3.5 s of it every 350 ms (with edge: 2 s of it). When the
+// stream has a second part (its clock starts over there), the first packet of that part that carries
+// timestamps comes in a write of its own; with cut >= 0 that write ends cut bytes into the packet and the
+// rest comes 300 ms later. Without cut the packet comes in the middle of a lump, or, with edge, at the start
+// of one.
+func wreckClockPlan(s *wreckStream, cut int, edge bool) (plan []roughStep) {
 	stamped := -1
 	if len(s.parts) > 1 {
-		jump, hold, stamped = s.frames[s.parts[1]], s.frames[s.parts[1]+7], s.stamped(s.parts[1])
+		stamped = s.stamped(s.parts[1])
 	}
 	from := 0
 	add := func(wait time.Duration, to int) {
@@ -1196,7 +1152,6 @@ func wreckClockPlan(s *wreckStream, cut int, edge bool) (plan []roughStep, jump,
 			add(wait, to)
 			return
 		}
-		// (the packet the clock jumps in comes in a write of its own, so that no read ends in its first bytes)
 		add(wait, stamped-8<<10)
 		if cut >= 0 {
 			add(60*time.Millisecond, stamped+cut)
@@ -1222,52 +1177,12 @@ func wreckClockPlan(s *wreckStream, cut int, edge bool) (plan []roughStep, jump,
 	}
 }
 
-func wreckClockChecks(t *testing.T, r *wreckRun, s *wreckStream, jump, hold int) {
-	t.Helper()
-	if jump < 0 { // the clock runs on: byte for byte
-		r.checked(t, []int{1}, false, nil)
-		if !bytes.Equal(r.v.read, s.data) {
-			t.Errorf("a stream whose clock never jumped was not passed on byte for byte (%d bytes sent, %d arrived)", len(s.data), len(r.v.read))
-		}
-		return
-	}
-	if at, from, to := ecFirstJump(ecStamps(s.data)); at < 0 {
-		t.Fatalf("the provider's stream has no clock jump; nothing to test")
-	} else {
-		t.Logf("the provider's clock jumps at byte %d (%.3f s, then %.3f s)", at, from, to)
-	}
-	r.checked(t, []int{1}, true, func(off int) bool { return off > jump && off < hold })
-	if len(r.v.read) != len(s.data) {
-		t.Errorf("the provider sent %d bytes, the device was sent %d: video was added or left out", len(s.data), len(r.v.read))
-	}
-	if n := min(jump, len(r.v.read)); !bytes.Equal(r.v.read[:n], s.data[:n]) {
-		t.Errorf("the stream was changed before its clock jumped")
-	}
-	if len(r.v.read) == len(s.data) {
-		wreckSpacing(t, s.data, r.v.read)
-	}
-}
-
 func wreckClockScenes() []wreckScene {
-	episode := []wreckPart{{secs: 20, clock: 1326.4}, {secs: 20, clock: 0.7, file: true}}
-	ahead := []wreckPart{{secs: 20, clock: 1000}, {secs: 20, clock: 1115}}
-	out := []wreckScene{
-		wreckClockScene("clock runs on, byte for byte", -1, false, wreckPart{secs: 30, clock: 1000}),
-		// (a channel up for 26.5 hours: the 33-bit clock goes round; that is not a jump)
-		wreckClockScene("clock wraps after 26 hours, byte for byte", -1, false, wreckPart{secs: 30, clock: float64(tsWrap)/90000 - 14}),
-		wreckClockScene("clock starts over in the middle of a lump", -1, false, episode...),
-		wreckClockScene("clock starts over at the start of a lump", -1, true, episode...),
-		wreckClockScene("clock starts over, a read ends inside the packet", 100, false, episode...),
-		wreckClockScene("clock jumps ahead 95 s", -1, false, ahead...),
+	return []wreckScene{
+		wreckClockScene("clock runs on, byte for byte", wreckPart{secs: 30, clock: 1000}),
+		// (a channel up for 26.5 hours: the 33-bit clock goes round)
+		wreckClockScene("clock wraps after 26 hours, byte for byte", wreckPart{secs: 30, clock: float64(tsWrap)/90000 - 14}),
 	}
-	if wreckLong() {
-		out = append(out,
-			wreckClockScene("clock starts over, a read ends at the packet", 0, false, episode...),
-			wreckClockScene("clock starts over, a read ends late in the packet", 187, false, episode...),
-			wreckClockScene("clock jumps ahead 2 hours", -1, false, wreckPart{secs: 20, clock: 1000}, wreckPart{secs: 20, clock: 8220}),
-			wreckClockScene("clock jumps ahead, a read ends inside the packet", 60, false, ahead...))
-	}
-	return out
 }
 
 // ---- a crowd ----
@@ -1328,7 +1243,7 @@ func wreckCrowdScene(seed int64) wreckScene {
 		r := &wreckRun{p: p, v: steady, end: end}
 		return func(t *testing.T) {
 			t.Logf("COAXIAL_ROUGH_SEED=%d", seed)
-			r.checked(t, []int{1}, false, nil)
+			r.checked(t, []int{1})
 			r.smooth(t)
 			least := math.Inf(1)
 			for _, x := range visits {
@@ -1420,9 +1335,9 @@ func wreckRandomPlan(rnd *rand.Rand, wall float64, size int) (plan []roughStep) 
 }
 
 func wreckRandomScenes(seed int64) []wreckScene {
-	feeds, drops, clocks, wall := 3, 1, 2, 14.0
+	feeds, drops, wall := 3, 1, 14.0
 	if wreckLong() {
-		feeds, drops, clocks, wall = 8, 3, 6, 60
+		feeds, drops, wall = 8, 3, 60
 	}
 	var out []wreckScene
 	// A channel whose clock runs on, sent any way a provider might: it comes out byte for byte, as it comes.
@@ -1434,7 +1349,7 @@ func wreckRandomScenes(seed int64) []wreckScene {
 			r := wreckGo(t, &wreckProv{fd: wreckPlanned(s, plan)}, 0)
 			return func(t *testing.T) {
 				t.Logf("COAXIAL_ROUGH_SEED=%d: %d writes", seed, len(plan))
-				r.checked(t, []int{1}, false, nil)
+				r.checked(t, []int{1})
 			}
 		}})
 	}
@@ -1455,50 +1370,126 @@ func wreckRandomScenes(seed int64) []wreckScene {
 			return func(t *testing.T) {
 				t.Logf("COAXIAL_ROUGH_SEED=%d: lumps at %.1f s, %.1f s ahead; a drop at %.1f s (between lumps: %v, %d bytes into the lump); the new connection starts %.1f s back",
 					seed, lumps, lead, d.at, d.clean, d.cut, p.back)
-				segs := r.checked(t, []int{2}, false, nil)
+				segs := r.checked(t, []int{2})
 				r.askedAgain(t, segs, 0)
 				r.playsOn(t, 11)
 			}
 		}})
 	}
-	// A channel whose clock starts over or leaps ahead at a place drawn from the seed, sent in writes drawn
-	// from it, one of which may end inside the packet the clock jumps in (past its timestamps).
-	for i := 0; i < clocks; i++ {
-		out = append(out, wreckScene{fmt.Sprintf("random clock %d", i+1), func(t *testing.T) func(*testing.T) {
-			rnd := rand.New(rand.NewSource(seed + int64(i)*15485863 + 3))
-			a := wreckPart{secs: 2 * (4 + rnd.Intn(5)), clock: 20 + rnd.Float64()*80000}
-			b := wreckPart{secs: 10, clock: rnd.Float64() * 2, file: true}
-			if rnd.Intn(2) == 0 {
-				b = wreckPart{secs: 10, clock: a.clock + float64(a.secs) + 30.5 + rnd.Float64()*9000}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// Reading a stream's timestamps
+// ---------------------------------------------------------------------------
+
+// ecStamp: one timestamp field in a stream.
+type ecStamp struct {
+	at    int   // where its packet starts
+	field int   // where its 5 bytes start (PCR: the 33-bit base)
+	pid   int   // its packet's PID
+	kind  byte  // 'C' PCR, 'P' PTS, 'D' DTS
+	video bool  // in a video PES packet
+	v     int64 // its value, 90 kHz
+}
+
+func ecTS(b []byte) int64 {
+	return int64(b[0]>>1&7)<<30 | int64(b[1])<<22 | int64(b[2]>>1)<<15 | int64(b[3])<<7 | int64(b[4]>>1)
+}
+
+// ecStamps: every PCR, PTS and DTS in b, in stream order. b starts at a packet.
+func ecStamps(b []byte) []ecStamp {
+	var out []ecStamp
+	for i := 0; i+188 <= len(b); i += 188 {
+		p := b[i : i+188]
+		if p[0] != 0x47 {
+			continue
+		}
+		pid := int(p[1]&0x1f)<<8 | int(p[2])
+		pos := 4
+		if p[3]&0x20 != 0 {
+			pos = 5 + int(p[4])
+			if p[4] >= 7 && p[5]&0x10 != 0 {
+				v := int64(p[6])<<25 | int64(p[7])<<17 | int64(p[8])<<9 | int64(p[9])<<1 | int64(p[10])>>7
+				out = append(out, ecStamp{at: i, field: i + 6, pid: pid, kind: 'C', v: v})
 			}
-			s := wreckBuild(uint64(seed)+uint64(i), a, b)
-			jump, stamped := s.frames[s.parts[1]], s.stamped(s.parts[1])
-			cut := -1
-			if rnd.Intn(2) == 0 {
-				cut = 32 + rnd.Intn(156)
-			}
-			var plan []roughStep
-			from := 0
-			for _, st := range wreckRandomPlan(rnd, 3, stamped-8<<10) { // up to shortly before the jump
-				plan, from = append(plan, st), from+st.n
-			}
-			plan = append(plan, roughStep{60 * time.Millisecond, stamped - 8<<10 - from})
-			if cut >= 0 {
-				plan = append(plan, roughStep{60 * time.Millisecond, 8<<10 + cut}, roughStep{secs(rnd.Float64() * 0.5), 16<<10 - cut})
-			} else {
-				plan = append(plan, roughStep{60 * time.Millisecond, 24 << 10})
-			}
-			plan = append(plan, wreckRandomPlan(rnd, 3, len(s.data)-stamped-16<<10)...)
-			if n := roughTotal(plan); n < len(s.data) { // (whatever is left, in one more lump)
-				plan = append(plan, roughStep{secs(rnd.Float64() * 0.3), len(s.data) - n})
-			}
-			r := wreckGo(t, &wreckProv{fd: wreckPlanned(s, plan)}, 0)
-			return func(t *testing.T) {
-				t.Logf("COAXIAL_ROUGH_SEED=%d: %d s on a clock from %.1f s, then one from %.1f s; %d writes, one ending %d bytes into the packet the clock jumps in (-1: none)",
-					seed, a.secs, a.clock, b.clock, len(plan), cut)
-				wreckClockChecks(t, r, s, jump, s.frames[s.parts[1]+7])
-			}
-		}})
+		}
+		if p[1]&0x40 == 0 || p[3]&0x10 == 0 || pos+19 > 188 {
+			continue
+		}
+		e := p[pos:]
+		sid := e[3]
+		if e[0] != 0 || e[1] != 0 || e[2] != 1 || !(sid >= 0xc0 && sid <= 0xef || sid == 0xbd) || e[6]&0xc0 != 0x80 {
+			continue
+		}
+		flags := e[7] >> 6
+		video := sid >= 0xe0
+		if flags&2 != 0 {
+			out = append(out, ecStamp{at: i, field: i + pos + 9, pid: pid, kind: 'P', video: video, v: ecTS(e[9:14])})
+		}
+		if flags == 3 {
+			out = append(out, ecStamp{at: i, field: i + pos + 14, pid: pid, kind: 'D', video: video, v: ecTS(e[14:19])})
+		}
 	}
 	return out
+}
+
+// ecDiff: a-b on the 33-bit clock, in seconds (the clock's own wrap is not a jump).
+func ecDiff(a, b int64) float64 {
+	const wrap = int64(1) << 33
+	d := ((a-b)%wrap + wrap) % wrap
+	if d >= wrap/2 {
+		d -= wrap
+	}
+	return float64(d) / 90000
+}
+
+// ecLine: the clock a player follows for each stream: the PCR, and per PES stream the decode time (DTS, or
+// the PTS when there is no DTS) and the PTS.
+type ecLine struct {
+	pid  int
+	kind byte // 'C' PCR, 'T' decode time, 'P' PTS
+}
+
+// ecLines: each stamp's line and value, in stream order. The PCR line is the first PID that carries one.
+func ecLines(st []ecStamp) (keys []ecLine, vals []int64, idx []int) {
+	pcrPID := -1
+	for k, s := range st {
+		switch s.kind {
+		case 'C':
+			if pcrPID < 0 {
+				pcrPID = s.pid
+			}
+			if s.pid == pcrPID {
+				keys, vals, idx = append(keys, ecLine{s.pid, 'C'}), append(vals, s.v), append(idx, k)
+			}
+		case 'P':
+			keys, vals, idx = append(keys, ecLine{s.pid, 'P'}), append(vals, s.v), append(idx, k)
+			if k+1 >= len(st) || st[k+1].kind != 'D' || st[k+1].at != s.at {
+				keys, vals, idx = append(keys, ecLine{s.pid, 'T'}), append(vals, s.v), append(idx, k)
+			}
+		case 'D':
+			keys, vals, idx = append(keys, ecLine{s.pid, 'T'}), append(vals, s.v), append(idx, k)
+		}
+	}
+	return
+}
+
+// ecFirstJump: where the input's clock starts over: the first packet whose PCR or decode time is more than
+// 1 s behind or 30 s ahead of the one before it on its line. -1: none.
+func ecFirstJump(st []ecStamp) (at int, from, to float64) {
+	keys, vals, idx := ecLines(st)
+	last := map[ecLine]int64{}
+	for k, key := range keys {
+		if key.kind == 'P' {
+			continue
+		}
+		if p, ok := last[key]; ok {
+			if d := ecDiff(vals[k], p); d < -1 || d > 30 {
+				return st[idx[k]].at, float64(p) / 90000, float64(vals[k]) / 90000
+			}
+		}
+		last[key] = vals[k]
+	}
+	return -1, 0, 0
 }
