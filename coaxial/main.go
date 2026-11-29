@@ -883,14 +883,15 @@ func (ch *channel) drop() { // let go of the provider's stream now (mu held)
 // a: the channel, the device that opened it and the provider, for the log.
 // passHeaders: the provider's answer headers a player straight from the provider would get and that say nothing
 // about the provider (no server, address, cookie or tracking headers). Framing (length, chunking, connection) is
-// this program's own.
+// this program's own. The content type is passed on when it names video or audio (a radio channel can be plain
+// MP3 or AAC, and a player told it is video/mp2t may read it with the wrong reader).
 func passHeaders(in http.Header) http.Header {
 	out := http.Header{}
 	for _, k := range []string{"Content-Type", "Cache-Control", "Pragma", "Expires", "Accept-Ranges",
 		"Access-Control-Allow-Origin", "Access-Control-Allow-Headers", "Access-Control-Allow-Methods",
 		"Access-Control-Expose-Headers", "Access-Control-Allow-Credentials", "Access-Control-Max-Age"} {
 		if v := in.Values(k); len(v) > 0 {
-			if k == "Content-Type" && !strings.HasPrefix(strings.ToLower(v[0]), "video/") {
+			if kind := strings.ToLower(v[0]); k == "Content-Type" && !strings.HasPrefix(kind, "video/") && !strings.HasPrefix(kind, "audio/") {
 				continue
 			}
 			out[http.CanonicalHeaderKey(k)] = append([]string(nil), v...)
@@ -1243,9 +1244,13 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 		answer(w, 400, "", "")
 		return
 	}
+	// Icy-MetaData is not sent on: a radio provider asked with it puts metadata blocks into the audio and says
+	// where in an answer header that is not passed back (passHeaders), and the stream is shared, so every
+	// device on the channel would get blocks it cannot tell from audio. Without it the provider sends plain
+	// audio, which every player plays.
 	sent := http.Header{} // the player's own headers, for the provider
 	for k, vs := range r.Header {
-		if !skipRe.MatchString(k) {
+		if !skipRe.MatchString(k) && !strings.EqualFold(k, "Icy-MetaData") {
 			for _, v := range vs {
 				sent.Add(k, notPrintable.ReplaceAllString(v, ""))
 			}

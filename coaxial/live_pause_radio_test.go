@@ -287,3 +287,93 @@ func TestFixSecondDeviceJoinsAPausedChannel(t *testing.T) {
 		t.Errorf("the second device was taken for too slow %d times", n)
 	}
 }
+
+// fxaRadio: a stand-in provider with a radio channel (95) that is plain MP3 audio, not MPEG-TS. Asked with
+// Icy-MetaData: 1 it says so in its answer and puts a metadata block into the audio every 4096 bytes, as radio
+// servers do. It notes what each ask said about metadata, for the channel and for a film (7).
+func fxaRadio(t *testing.T) (fp *fakeProv, liveAsk, filmAsk *atomic.Value, asks *atomic.Int32) {
+	liveAsk, filmAsk, asks = &atomic.Value{}, &atomic.Value{}, &atomic.Int32{}
+	frame := append([]byte{0xff, 0xfb, 0x90, 0x00}, bytes.Repeat([]byte{0x55}, 413)...)
+	var audio []byte
+	for len(audio) < 4096 {
+		audio = append(audio, frame...)
+	}
+	meta := append([]byte{2}, []byte(fmt.Sprintf("%-32s", "StreamTitle='A Song';"))...)
+	fp = newFakeProv(t, true, func(fp *fakeProv, w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/movie/realU/realP/7.mp4":
+			filmAsk.Store(r.Header.Get("Icy-MetaData"))
+			return false // (the stand-in's ordinary film)
+		case "/live/realU/realP/95.ts":
+			icy := r.Header.Get("Icy-MetaData")
+			liveAsk.Store(icy)
+			asks.Add(1)
+			w.Header().Set("Content-Type", "audio/mpeg")
+			if icy == "1" {
+				w.Header()["icy-metaint"] = []string{"4096"}
+			}
+			for {
+				w.Write(audio[:4096])
+				if icy == "1" {
+					w.Write(meta)
+				}
+				w.(http.Flusher).Flush()
+				select {
+				case <-r.Context().Done():
+					return true
+				case <-time.After(100 * time.Millisecond): // 40 KB a second
+				}
+			}
+		}
+		return false
+	})
+	return
+}
+
+// A radio channel's audio type is the provider's: answered as video/mp2t, some players read the audio with the
+// wrong reader. The device that opens the channel and one that comes later both get it.
+func TestFixRadioKeepsItsAudioType(t *testing.T) {
+	fp, _, _, _ := fxaRadio(t)
+	_, base := advFront(t, fp, "ts", advanced{})
+	first := fxaOpen(t, base, "192.0.2.65", "/live/tv/easy/95.ts")
+	if kind := first.resp.Header.Get("Content-Type"); kind != "audio/mpeg" {
+		t.Errorf("the first device was told the radio channel is %q, want the provider's audio/mpeg", kind)
+	}
+	if _, err := first.read(3*time.Second, 0, false); err != nil {
+		t.Fatalf("the first device: %v", err)
+	}
+	second := fxaOpen(t, base, "192.0.2.66", "/live/tv/easy/95.ts")
+	if kind := second.resp.Header.Get("Content-Type"); kind != "audio/mpeg" {
+		t.Errorf("the second device was told the radio channel is %q, want the provider's audio/mpeg", kind)
+	}
+	if _, err := second.read(2*time.Second, 8192, false); err != nil || second.got == 0 {
+		t.Errorf("the second device was sent %d bytes: %v", second.got, err)
+	}
+}
+
+// A player's Icy-MetaData header is not sent on for a live channel: the provider's answer header that says
+// where the metadata blocks are is not passed back, and the stream is shared, so the player (and every other
+// device on the channel) would get blocks inside its audio that it cannot tell from audio. A film is not
+// shared: its ask carries the player's headers as before.
+func TestFixRadioIsNotAskedForMetadata(t *testing.T) {
+	fp, liveAsk, filmAsk, asks := fxaRadio(t)
+	_, base := advFront(t, fp, "ts", advanced{})
+	d := fxaOpen(t, base, "192.0.2.67", "/live/tv/easy/95.ts", "Icy-MetaData", "1")
+	if _, err := d.read(5*time.Second, 12000, false); err != nil {
+		t.Fatalf("the radio channel: %v", err)
+	}
+	if got, _ := liveAsk.Load().(string); got != "" || asks.Load() != 1 {
+		t.Errorf("the provider was asked %d times for the radio channel, with Icy-MetaData %q; want once, without it", asks.Load(), got)
+	}
+	if n := bytes.Count(d.head, []byte("StreamTitle")); n != 0 {
+		t.Errorf("the player was sent %d metadata blocks inside its audio, with no header that says where they are (icy-metaint %q)",
+			n, d.resp.Header.Get("icy-metaint"))
+	}
+	film := fxaOpen(t, base, "192.0.2.67", "/movie/tv/easy/7.mp4", "Icy-MetaData", "1")
+	if _, err := film.read(5*time.Second, 1000, false); err != nil {
+		t.Fatalf("the film: %v", err)
+	}
+	if got, _ := filmAsk.Load().(string); got != "1" {
+		t.Errorf("the ask for a film reached the provider with Icy-MetaData %q, want the player's own \"1\"", got)
+	}
+}

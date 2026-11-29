@@ -189,8 +189,11 @@ func TestLiveTSAddressFormsAndPlayerHabits(t *testing.T) {
 		if h.Get("Range") != "" {
 			t.Errorf("the player's Range (%q) was put to the provider for a live channel", h.Get("Range"))
 		}
-		if h.Get("User-Agent") != agent || h.Get("Icy-Metadata") != "1" || h.Get("Accept") != "*/*" {
-			t.Errorf("the provider was not sent the player's own headers: User-Agent %q, Icy-MetaData %q, Accept %q", h.Get("User-Agent"), h.Get("Icy-Metadata"), h.Get("Accept"))
+		if h.Get("User-Agent") != agent || h.Get("Accept") != "*/*" {
+			t.Errorf("the provider was not sent the player's own headers: User-Agent %q, Accept %q", h.Get("User-Agent"), h.Get("Accept"))
+		}
+		if h.Get("Icy-Metadata") != "" { // (not sent on for a live channel: see TestFixRadioIsNotAskedForMetadata)
+			t.Errorf("the player's Icy-MetaData (%q) was put to the provider for a live channel", h.Get("Icy-Metadata"))
 		}
 		for _, k := range []string{"Via", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip", "Forwarded"} {
 			if h.Get(k) != "" {
