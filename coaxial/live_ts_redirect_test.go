@@ -209,14 +209,6 @@ func liveRedirScenes() []liveRedirScene {
 				}
 				return 0, ""
 			}},
-		{name: "a new address at every ask, and the video server ends the connection", final: 2, hops: [3]int{2, 0, 2},
-			drop: time.Duration(reopenAfter+1) * time.Second,
-			where: func(n int, path, own, mid, video, tok string) (int, string) {
-				if n == 0 {
-					return 302, video + play(tok, path)
-				}
-				return 0, ""
-			}},
 	}
 }
 

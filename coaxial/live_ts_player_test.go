@@ -376,7 +376,7 @@ func TestLiveTSProviderAnswersInItsOwnWay(t *testing.T) {
 }
 
 // A provider that ends every live connection after a few seconds (a cap on how long one may run, a balancer
-// that moves viewers on). A stream that ran under reopenAfter seconds is not asked for again by the proxy, by
+// that moves viewers on). A stream the provider ends is not asked for again by the proxy, by
 // design: the player is told at once, by its stream ending, and asks again itself, as it would straight at
 // the provider. So each of the player's asks must be one clean open: answered at once, the provider's bytes
 // from that connection's first one, ended as soon as the provider ended it, and the provider asked exactly

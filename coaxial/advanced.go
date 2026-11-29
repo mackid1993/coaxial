@@ -643,7 +643,7 @@ func (f *front) admit(ctx context.Context, who string, w what, follow bool, key 
 }
 
 // unOpen: a channel refused by the rules was not opened after all: the channel opened before it stays the last
-// one opened (a stream the provider ends is asked for again only when no other channel was opened since).
+// one opened (see leave: a channel just moved away from is let go at once).
 // line: the provider account (see lineOf).
 func unOpen(line, key string, was opened) {
 	mu.Lock()

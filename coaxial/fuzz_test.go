@@ -43,9 +43,7 @@ func FuzzTSReaders(f *testing.F) {
 		}
 		lastPCR(b, pid&0x1fff)
 		lastPCR(b, -1)
-		if at, _ := spliceAt(b, pid&0x1fff, clock); at < 0 || at > len(b) {
-			t.Fatalf("spliceAt %d of %d", at, len(b))
-		}
+		_ = clock
 		patPMT(b)
 		tableStart(b)
 	})

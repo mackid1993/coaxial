@@ -79,17 +79,3 @@ func TestKeyFoundUnmarked(t *testing.T) {
 		}
 	}
 }
-
-// A stream asked for again that has no keyframe at all joins where its clock passed the old one, once
-// keyWait seconds of it are in hand; before that it is waited for.
-func TestSpliceWithoutKeyframes(t *testing.T) {
-	// packets are 40 ms apart from 9 s on: packet 26 is the first past the clock
-	const clock = 10.02
-	if _, ok := spliceAt(splicePkts(0x100, 9, 300), 0x100, clock); ok { // up to about 21 s
-		t.Errorf("joined with %.1f s past the old clock, want a wait for keyWait (%d s)", 21-clock, keyWait)
-	}
-	// (spliceAt reads the clock three packets at a time, so that is found from packet 24)
-	if at, ok := spliceAt(splicePkts(0x100, 9, 400), 0x100, clock); !ok || at != 24*188 {
-		t.Errorf("spliceAt %d %v, want %d true", at, ok, 24*188)
-	}
-}

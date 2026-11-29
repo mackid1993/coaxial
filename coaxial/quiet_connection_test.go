@@ -235,32 +235,27 @@ func quietTS(t *testing.T, pt string, quietAt, pauseAt, pause float64) (srv *htt
 	return
 }
 
-// The provider's connection goes quiet 8 s into a channel: it is asked for again after liveQuiet (not 60 s), the
-// players keep their connection and get video again, the clock never runs backwards. (Early on purpose: a
-// stream that ran under reopenAfter must still be asked for again when it went quiet.)
-func TestLiveTSQuietConnectionAskedAgain(t *testing.T) {
-	const quietAt, end = 8.0, 8.0 + liveQuiet + 14
+// The provider's connection goes quiet a few seconds into a channel, without closing: after liveQuiet the
+// channel is closed and the player's connection ends (it is not held open for a minute), and the provider is
+// not asked again. The player asks again by itself, as it does straight at a provider.
+func TestLiveTSQuietConnectionIsClosed(t *testing.T) {
+	const quietAt = 8.0
 	srv, asked, start := quietTS(t, "18631", quietAt, 0, 0)
-	lateFor(t).newBytesBy(start.Add(secs(quietAt+2)), start.Add(secs(quietAt+liveQuiet+6)), "video after the connection went quiet")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(end*float64(time.Second)))
+	ctx, cancel := context.WithTimeout(context.Background(), secs(quietAt+liveQuiet+14))
 	defer cancel()
 	v := &leadView{}
 	watch(ctx, t, srv.URL+"/live/tv/easy/7.ts", start, v)
-	if n := asked.Load(); n != 2 {
-		t.Errorf("the provider was asked %d times, want 2", n)
+	ended := time.Since(start).Seconds()
+	if len(v.t) == 0 {
+		t.Fatalf("no video before the connection went quiet")
 	}
-	resumed := 0.0
-	for i, at := range v.t {
-		if at > quietAt+2 && i > 0 && v.have[i] > v.have[i-1] {
-			resumed = at
-			break
-		}
+	last := v.t[len(v.t)-1]
+	if quiet := ended - last; quiet < liveQuiet-1 || quiet > liveQuiet+3 {
+		t.Errorf("the player was let go %.1f s after its last video (%.1f s in), want after liveQuiet (%d s)", quiet, ended, liveQuiet)
 	}
-	if resumed == 0 || resumed > quietAt+liveQuiet+6 {
-		t.Errorf("video came again at %.1f s; the connection went quiet at %.0f s", resumed, quietAt)
-	}
-	if v.back > 0 {
-		t.Errorf("the clock went backwards %d times", v.back)
+	time.Sleep(1500 * time.Millisecond)
+	if n := asked.Load(); n != 1 {
+		t.Errorf("the provider was asked %d times, want 1: a quiet channel is closed, not asked for again", n)
 	}
 }
 

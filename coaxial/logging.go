@@ -261,7 +261,6 @@ type streamStats struct {
 	opened, lastByte, since float64 // when asked for; the last bytes from the provider; when this stretch began
 	total, part             int64   // bytes in all, and since the last "still playing" line
 	longest, partLongest    float64 // longest silence in all, and in this stretch
-	reasks                  int
 }
 
 func newStreamStats(a *askLog) *streamStats {
@@ -340,7 +339,7 @@ func (s *streamStats) end(ctx context.Context, err error) {
 		rate = float64(s.total) * 8 / 1e6 / took
 	}
 	s.fields(e).Str("reason", reason).Float64("seconds", round1(took)).Float64("mb", mb(s.total)).
-		Float64("mbit_s", round1(rate)).Float64("longest_gap", round1(s.longest)).Int("reasks", s.reasks).
+		Float64("mbit_s", round1(rate)).Float64("longest_gap", round1(s.longest)).
 		Msg("a channel's stream from the provider ended")
 }
 

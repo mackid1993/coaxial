@@ -93,12 +93,14 @@ cleanly, and send it all through the VPN. It is a proxy, not a player.
     bench must leave the relay's own reads their own address, as a real system does: one that stamps
     every request with the player's address applies player rules to the relay itself.
 19. **Pass the stream on.** Coaxial hands a player what the provider sent, when it arrives. It may change a
-    stream only for these: sharing one provider connection or session between devices on a channel (with the
-    join after the provider was asked again, `spliceAt`), turning a provider's HLS into MPEG-TS, pointing
-    addresses back at Coaxial and hiding the login, and what an advanced setting a user switched on asks for.
-    It never rewrites timestamps, never makes an HLS playlist of its own, never swaps a session under a
-    player that is only reloading, and never delays an answer to steer a player. A player that misbehaves on
-    the provider's own stream is the player's to fix; do not add code here for it.
+    stream only for these: sharing one provider connection or session between devices on a channel, turning
+    a provider's HLS into MPEG-TS, pointing addresses back at Coaxial and hiding the login, and what an
+    advanced setting a user switched on asks for. It never rewrites timestamps, never makes an HLS playlist
+    of its own, never swaps a session under a player that is only reloading, never delays an answer to steer
+    a player, and never asks a provider again for a live MPEG-TS channel in a player's place: when the
+    provider ends a channel, or sends nothing for `liveQuiet`, the channel is closed for the devices on it
+    and each player reconnects by itself. A player that misbehaves on the provider's own stream is the
+    player's to fix; do not add code here for it.
 
 ## Incident log
 
@@ -355,11 +357,17 @@ Dates are November 2026. "Commit" is in this repository unless the entry says ot
 - **What was removed:** the timestamp rewriting and the replay hold (`clockFix`, `replay.go`; incidents 16, 17
   and the packet resync of 19), the session renewal behind a reloading player with its learned pace (incidents
   20 to 22), `unchangedWait` (incident 23), HLS built from a provider's MPEG-TS (`tshls.go`), and the joiner
-  pacing left unreachable since `b5ef606`. About 1,870 program lines.
-- **What stays:** connection sharing and `spliceAt`, re-asking a quiet or ended connection, the new session on a
-  re-tune of a session that stood still 15 s, HLS to MPEG-TS, and the advanced settings.
-- **What to expect:** where a provider's clock starts over, a player now gets that as sent. On a `ts` provider a
-  player asking for HLS is a provider connection of its own.
+  pacing left unreachable since `b5ef606`. Then the reconnect on live MPEG-TS: asking a provider again when a
+  watched channel ended or went quiet, the retries through 404 and 503, the second and third ask of a first
+  connection, the rules for one-connection accounts that went with them, and the join at a keyframe
+  (`spliceAt`). It dated from the first relay ("so that every player does not have to notice and ask by
+  itself") and each later piece mended a side effect of the one before; the timestamp rewriting covered for
+  the clock step it put inside one connection. About 2,100 program lines in all.
+- **What stays:** connection sharing, the new session on a re-tune of an HLS session that stood still 15 s,
+  asking a quiet HLS playlist or piece again, HLS to MPEG-TS, and the advanced settings.
+- **What to expect:** when a provider ends a live MPEG-TS channel the players on it are disconnected and
+  reconnect, as with no proxy; a recorder may end its recording there. Where a provider's clock starts over, a
+  player gets that as sent. On a `ts` provider a player asking for HLS is a provider connection of its own.
 - **Lesson:** rule 19. The entries above describe code that is gone; read them as history.
 
 ## Common threads of buffering

@@ -42,9 +42,6 @@ const (
 	ringMin       = 12 << 20         // ...never less than this
 	ringMax       = 64 << 20         // ...nor more than this
 	burstSeconds  = 2.5              // the provider's opening burst is measured over this and logged
-	reopenAfter   = 30               // a stream that ran this long and ended while watched is asked for again
-	reopenWait    = 5                // seconds to answer when asked again (twice that to send video)
-	keyWait       = 12               // seconds of a stream asked for again searched for a keyframe (see spliceAt)
 	dropGap       = 0.1              // time a provider gets to see a hang-up before another channel is asked for
 	linger        = 0.4              // a channel in its first seconds is kept this long after its last reader (tuning)
 	readersMax    = 100              // readers served at once, all channels together
@@ -57,11 +54,11 @@ const (
 	headerWait    = 20               // seconds for an answer's heading
 	playlistWait  = 30               // the same for a playlist
 	startWait     = 60               // seconds a reader waits for a channel's first video
-	// liveQuiet: seconds a live channel's provider connection may send nothing before the channel is asked for
-	// again (on a new connection; readers stay on). Above the longest pause providers make on a healthy live
-	// stream (6 to 12 s lumps, 15 to 17 s at peak load, see gapWarn), and no longer than a player's own wait
-	// for bytes (AetherEngine gives up after 20 s): a connection that went quiet without closing (through a VPN
-	// tunnel that can happen) otherwise held every reader 60 s while a player asking direct reconnects itself.
+	// liveQuiet: seconds a live channel's provider connection may send nothing before the channel is closed and
+	// its readers let go (tsSource). Above the longest pause providers make on a healthy live stream (6 to 12 s
+	// lumps, 15 to 17 s at peak load, see gapWarn), and no longer than a player's own wait for bytes: a
+	// connection that went quiet without closing (through a VPN tunnel that can happen) would otherwise hold
+	// every reader on the channel, and a player that asked again would be put back on the same quiet stream.
 	liveQuiet = 20
 )
 
@@ -105,28 +102,6 @@ func (timeoutError) Timeout() bool { return true }
 var errStop = errors.New("the feed's reader stopped")
 
 // wentQuiet: the error is a server sending nothing for too long (idleBody's or a deadline's).
-// firstQuiet: a channel's first provider connection gave no answer, or answered and sent nothing, for firstWait
-// (a connection can go quiet without closing; through a VPN tunnel that happens). A player straight at the
-// provider asks again on a new connection after its own wait; the readers waiting here are asked for again the
-// same way, twice at most, while anyone waits. It was answered 504 instead, with no new connection made.
-// firstWait: seconds a channel's first provider connection may take to answer and to send its first video before
-// it is asked again (firstQuiet). A provider's opening burst comes within a second; a player straight at the
-// provider waits 8 s (Media3) to 20 s (AetherEngine) before it reconnects, so the new connection must come well before that. Both are
-// counted from the ask, connecting included: the new connection goes out at most 13 s after it (an answer in the
-// last second still gets one for its first video, see leftOf). The first video used to get firstWait again once
-// the answer came, so an answer at 11 s that then sent nothing was asked again only after 23 s. A provider that never answers in time is asked 3 times (about 36 to 39 s). It stays above the slowest first answer a player straight at the provider
-// would still play (AetherEngine waits 20 s): a provider that needs 9 s plays, as it would without Coaxial.
-const firstWait = 12
-
-func firstQuiet(ctx context.Context, ch *channel, again bool, err error, tries *int, st *streamStats) bool {
-	if again || *tries >= 2 || ctx.Err() != nil || !wentQuiet(err) || !watched(ch) {
-		return false
-	}
-	*tries++
-	st.fields(lg.Warn()).Int("try", *tries).Msgf("a channel's first connection sent nothing for %d s; asked again on a new connection", firstWait)
-	return true
-}
-
 func wentQuiet(err error) bool { return errors.As(err, new(timeoutError)) || isTimeout(err) }
 
 func isTimeout(err error) bool {
@@ -248,11 +223,6 @@ func (b *idleBody) Read(p []byte) (int, error) {
 func (b *idleBody) Close() error { b.cancel(); return b.ReadCloser.Close() }
 
 func setWait(r *http.Response, s float64) { r.Body.(*idleBody).wait.Store(int64(secs(s))) }
-
-// leftOf: what is left of a wait of s seconds begun at began (mono), never under a second. A wait meant as
-// "within s of the ask" and split between the answer and its first bytes passes on what is left: setWait
-// starts over, so passing s again let the real wait grow to twice s.
-func leftOf(began, s float64) float64 { return math.Max(1, s-(mono()-began)) }
 
 func isRedirect(s int) bool { return s == 301 || s == 302 || s == 303 || s == 307 || s == 308 }
 
@@ -512,40 +482,6 @@ func lastPCR(b []byte, want int) (int, float64, bool) {
 	return pid, v, ok
 }
 
-// spliceAt: where a stream the provider sent again joins on to the old one. A provider asked again starts
-// with its opening burst, seconds of video from before where the old stream stopped; passed on, the
-// stream's clock ran backwards and players froze on it. So the new stream joins at its first keyframe
-// whose clock is past the last clock passed on (pid, clock), or, if it has none within keyWait seconds past
-// that clock, where its clock passed it. ok=false: not there yet (wait for more).
-// A clock far from the old one (another clock entirely) is not compared: it joins at once.
-func spliceAt(buf []byte, pid int, clock float64) (int, bool) {
-	start := cleanStart(buf)
-	if clock < 0 {
-		return start, true
-	}
-	seen := false
-	for i := start; i+188 <= len(buf) && buf[i] == 0x47; i += 188 {
-		_, v, ok := lastPCR(buf[i:min(len(buf), i+188*3)], pid)
-		if !ok || (i+188*3 > len(buf)) {
-			continue
-		}
-		if !seen && math.Abs(v-clock) > 60 {
-			return start, true
-		}
-		seen = true
-		if v > clock {
-			at, found := keyFound(buf[i:])
-			if !found {
-				if _, last, _ := lastPCR(buf[i:], pid); last-clock >= keyWait {
-					return i, true
-				}
-			}
-			return i + at, found
-		}
-	}
-	return start, false
-}
-
 type reader struct {
 	q                   [][]byte
 	n, given            int
@@ -624,8 +560,7 @@ type opened struct {
 
 // lineOf: what lastOpen is kept under: the provider account (its server address and login). Two providers in the
 // settings can be two accounts on one server address, and a channel opened on one account ends nothing on the
-// other: kept under the address alone, a channel opened on one stopped a dropped channel of the other from being
-// asked for again. (The same login written in twice is one account, as before.)
+// other. (The same login written in twice is one account, as before.)
 func lineOf(provider string, f *front) string {
 	if f == nil {
 		return provider
@@ -893,41 +828,6 @@ func (ch *channel) drop() { // let go of the provider's stream now (mu held)
 	}
 }
 
-// tsSource: the provider's own MPEG-TS stream, asked for again if it ends while people watch.
-// reaskBackoff: seconds between the extra asks for a watched channel whose provider answered 404 or a server error
-// right after ending it (tsSource). About a minute in all.
-var reaskBackoff = []float64{2, 3, 5, 10, 10, 15, 15}
-
-func reaskTotal() float64 {
-	t := 0.0
-	for _, s := range reaskBackoff {
-		t += s
-	}
-	return t
-}
-
-// watched: someone still reads the channel.
-func watched(ch *channel) bool {
-	mu.Lock()
-	defer mu.Unlock()
-	return len(ch.readers) > 0
-}
-
-// reaskAllowed: whether an extra ask may still go out: not while a provider locked to one address waits after a
-// VPN change, and not (on an account that allows one connection, or whose limit is not set) once another channel
-// of this provider was opened since the drop (asking would end that one; the same rule as the first ask again).
-// What the account allows is the number typed in, whether or not stay_under_limit keeps it (see single below).
-func reaskAllowed(ch *channel, since float64) bool {
-	mu.Lock()
-	defer mu.Unlock()
-	f, op := ch.owner, lastOpen[lineOf(ch.provider, ch.owner)]
-	if f != nil && lockLeft(f.locked, f.lockWait, vpnChanged, mono()) > 0 {
-		return false
-	}
-	single := f == nil || f.bought <= 1
-	return !(single && op.at > since && op.key != ch.key)
-}
-
 // a: the channel, the device that opened it and the provider, for the log.
 // passHeaders: the provider's answer headers a player straight from the provider would get and that say nothing
 // about the provider (no server, address, cookie or tracking headers). Framing (length, chunking, connection) is
@@ -947,181 +847,44 @@ func passHeaders(in http.Header) http.Header {
 	return out
 }
 
+// tsSource: the provider's own MPEG-TS stream, passed on as it comes. When the provider ends it, or sends nothing
+// for liveQuiet, the channel is closed and its readers' connections with it (run), as the provider's own
+// connection would have ended for a player straight at it: each player asks again by itself, and the first
+// one back opens the channel anew for the others to share. Coaxial does not ask again in a player's place.
 func tsSource(target string, h http.Header, a *askLog) source {
-	run := func(ctx context.Context, ch *channel, yield func([]byte) bool, st *streamStats) error {
-		again, sent, tries, dropped := false, int64(0), 0, 0.0
-		firstTries := 0             // a channel's first connection that went quiet, asked again (see firstQuiet)
-		clockPID, clock := -1, -1.0 // the newest stream clock passed on (see spliceAt)
-		for {
-			began, got := mono(), false
-			wait := float64(headerWait)
-			if again {
-				wait = reopenWait // readers are waiting
-			} else {
-				// Its first answer within firstWait, connecting included (see firstWait).
-				wait = math.Max(1, math.Min(wait, firstWait-connectWait.Seconds())) // (never 0 or under: the body's first wait)
-			}
-			r, err := fetch(ctx, target, h, opts{wait: wait, ask: st.asking(again)})
-			// A channel the provider ended while it was watched is often being restarted on the provider's side: for a
-			// few seconds up to a minute or so it answers 404 or a server error, then plays again. So while anyone still
-			// watches, it is asked again a few more times, further apart, before the readers are let go.
-			if again && tries < len(reaskBackoff) && mono()-dropped < reaskTotal() && ctx.Err() == nil &&
-				(err != nil || r.StatusCode == 404 || r.StatusCode >= 500) && watched(ch) {
-				if r != nil {
-					r.Body.Close()
-				}
-				if tries == 0 {
-					what := "no answer"
-					if err == nil {
-						what = strconv.Itoa(r.StatusCode)
-					}
-					st.fields(lg.Warn()).Str("answer", what).Msgf("a provider answered %s when a watched channel was asked for again; trying again for up to %.0f s", what, reaskTotal())
-				}
-				if err := sleep(ctx, reaskBackoff[tries]); err != nil {
-					return err
-				}
-				if !reaskAllowed(ch, dropped) {
-					st.fields(lg.Info()).Msg("a channel is not asked for again: another channel of this provider was opened meanwhile, or it waits after a VPN change")
-					return nil
-				}
-				tries++
-				continue
-			}
-			if err != nil && firstQuiet(ctx, ch, again, err, &firstTries, st) {
-				continue
-			}
+	return func(ctx context.Context, ch *channel, yield func([]byte) bool) error {
+		st := newStreamStats(a)
+		err := func() error {
+			r, err := fetch(ctx, target, h, opts{wait: headerWait, ask: st.asking(false)})
 			if err != nil {
 				return err
 			}
+			defer r.Body.Close()
 			if r.StatusCode != 200 && r.StatusCode != 206 { // (logged as the provider's answer, see ask)
 				text, _ := readAll(r, 65536, 5) // what the provider said, passed on to the player
 				return &refused{status: r.StatusCode, kind: r.Header.Get("Content-Type"), text: text[:min(len(text), 65536)]}
 			}
-			if again {
-				e := st.fields(lg.Info()).Int64("ms", int64((mono()-began)*1000))
-				if tries > 0 {
-					e.Int("tries", tries).Msgf("a channel asked for again plays again after %d more tries", tries)
-				} else {
-					e.Msg("a channel asked for again was answered; its video carries on")
-				}
-			}
-			tries = 0
 			passOn := passHeaders(r.Header)
 			mu.Lock()
 			ch.hdr = passOn
 			mu.Unlock()
-			err = func() error {
-				defer r.Body.Close()
+			buf := make([]byte, 65536)
+			for {
 				setWait(r, liveQuiet)
-				if again {
-					setWait(r, 2*reopenWait)
-				} else if !got {
-					setWait(r, leftOf(began, firstWait)) // (its first video within firstWait of the ask too; then liveQuiet)
-				}
-				var head []byte // a stream opened again is joined on at a whole packet
-				joining := again
-				buf := make([]byte, 65536)
-				for {
-					n, err := r.Body.Read(buf)
-					setWait(r, liveQuiet)
-					if n > 0 {
-						st.got(n) // (a few sums; a line only after a long silence or every 10 minutes)
-					}
-					data := append([]byte(nil), buf[:n]...)
-					if joining {
-						head = append(head, data...)
-						if err == nil && len(head) < 16384 {
-							continue
-						}
-						at, ok := spliceAt(head, clockPID, clock)
-						if !ok && err == nil && len(head) < 48<<20 {
-							continue
-						}
-						if !ok {
-							at = cleanStart(head)
-						} else if clock >= 0 && at > 0 {
-							st.fields(lg.Debug()).Int("kb", at>>10).Msgf("a channel asked for again repeated %d KB of video; it was left out", at>>10)
-						}
-						data, head, joining = head[at:], nil, false
-						if len(data) > 0 && sent%188 != 0 { // the old stream stopped mid-packet: fill it out
-							fill := make([]byte, 188-sent%188)
-							for i := range fill {
-								fill[i] = 0xff
-							}
-							sent += int64(len(fill))
-							if !yield(fill) {
-								return errStop
-							}
-						}
-					}
-					if len(data) > 0 {
-						if p, v, ok := lastPCR(data, clockPID); ok {
-							clockPID, clock = p, v
-						}
-						got = true
-						sent += int64(len(data))
-						if !yield(data) {
-							return errStop
-						}
-					}
-					if err == io.EOF {
-						return nil
-					} else if err != nil {
-						return err
+				n, err := r.Body.Read(buf)
+				if n > 0 {
+					st.got(n) // (a few sums; a line only after a long silence or every 10 minutes)
+					if !yield(append([]byte(nil), buf[:n]...)) {
+						return errStop
 					}
 				}
-			}()
-			if errors.Is(err, errStop) || ctx.Err() != nil {
-				return err
-			}
-			if err != nil && !got && firstQuiet(ctx, ch, again, err, &firstTries, st) {
-				continue
-			}
-			if err != nil && !got {
-				// A channel asked for again whose new connection answered but sent nothing (it went quiet or broke
-				// off too): asked again, as a player straight at the provider reconnects, with the same extra asks
-				// and gates as a 404 above (about a minute from the drop, while anyone watches).
-				if !again || mono()-dropped >= reaskTotal() || !watched(ch) {
-					return err
-				}
-				if err := sleep(ctx, reaskBackoff[min(tries, len(reaskBackoff)-1)]); err != nil {
-					return err
-				}
-				if !reaskAllowed(ch, dropped) {
-					st.fields(lg.Info()).Msg("a channel is not asked for again: another channel of this provider was opened meanwhile, or it waits after a VPN change")
+				if err == io.EOF {
 					return nil
+				} else if err != nil {
+					return err
 				}
-				tries++
-				continue
 			}
-			// The provider ended it. Ask again if anyone still watches, unless it ran under reopenAfter, or (on an
-			// account that allows one connection, or whose limit is not set) another channel of this provider opened
-			// in the last 15 s: asking would end that one.
-			mu.Lock()
-			ran, op := mono()-began, lastOpen[lineOf(ch.provider, ch.owner)]
-			// (an account that allows more than one connection: opening another channel did not end this one. The
-			// number typed in, not limit(): with stay_under_limit off that is 0, and a recording was let go again)
-			single := ch.owner == nil || ch.owner.bought <= 1
-			// (a connection that went quiet is asked again however long it ran: with the old 60 s wait it always
-			// ran past reopenAfter, and the shorter liveQuiet must not turn that into letting its readers go)
-			stop := len(ch.readers) == 0 || (ran < reopenAfter && !wentQuiet(err)) || (single && op.at > math.Max(began, mono()-15) && op.key != ch.key)
-			mu.Unlock()
-			if stop {
-				return nil
-			}
-			again, dropped = true, mono()
-			st.reasks++
-			why := endReason(err)
-			st.fields(lg.Warn()).Str("reason", why).Float64("seconds", round1(ran)).
-				Msg("a provider ended a channel that was being watched; asking for it again")
-			if err := sleep(ctx, dropGap); err != nil {
-				return err
-			}
-		}
-	}
-	return func(ctx context.Context, ch *channel, yield func([]byte) bool) error {
-		st := newStreamStats(a)
-		err := run(ctx, ch, yield, st)
+		}()
 		st.end(ctx, err)
 		return err
 	}

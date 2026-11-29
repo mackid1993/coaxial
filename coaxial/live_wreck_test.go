@@ -36,16 +36,13 @@ import (
 // itself stopped.
 //
 // What the design gives, and these tests hold it to no more than that:
-//   - a watched channel whose connection ends after reopenAfter seconds or more is asked for again at once;
-//     while the provider answers 404 or a server error it is asked again after 2, 3, 5, 10, 10, 15 and 15 s
-//     (reaskBackoff), about a minute in all; a stream that ran under reopenAfter is not asked for again;
-//   - a stream asked for again is joined on at its first keyframe past the clock already passed on, on the
-//     188-byte grid (a packet the drop cut short is filled out);
+//   - a channel whose provider connection ends, or sends nothing for liveQuiet, is closed: the devices on it
+//     have what was sent, their connections end, and the provider is not asked again;
 //   - a joiner is handed at once about joinSeconds of video, from a keyframe on;
 //   - the provider's timestamps are passed on as they are: where its clock starts over, the clock a device
 //     is sent starts over too (see clock_untouched_test.go).
 //
-// The scenes run side by side (the drops need reopenAfter seconds each before anything happens).
+// The scenes run side by side.
 // COAXIAL_ROUGH_SEED=<n> sends the seeded feeds of an earlier run again; COAXIAL_ROUGH_LONG=1 adds more and
 // longer ones.
 
@@ -842,34 +839,6 @@ func (r *wreckRun) checked(t *testing.T, asks []int) []wreckSeg {
 	return segs
 }
 
-// askedAgain: after each drop the channel was asked for again when the design says, and that ask was served.
-// outage: how long after a drop the provider refuses to serve.
-func (r *wreckRun) askedAgain(t *testing.T, segs []wreckSeg, outage float64) {
-	t.Helper()
-	due := dropGap
-	for i := 0; due < outage && i < len(reaskBackoff); i++ {
-		due += reaskBackoff[i]
-	}
-	for i, d := range r.p.dropped {
-		if i+1 >= len(segs) {
-			t.Errorf("the provider dropped the channel at %.1f s and it never played again", d)
-			return
-		}
-		at := r.p.asks[segs[i+1].conn-1] - d
-		resumed := 0.0
-		for _, m := range r.v.marks {
-			if m.off > segs[i+1].at {
-				resumed = m.at.Sub(r.p.start).Seconds() - d
-				break
-			}
-		}
-		t.Logf("drop %d at %.1f s: the ask that was served came %.1f s later, the device's video carried on %.1f s after the drop", i+1, d, at, resumed)
-		if at > due+1 {
-			t.Errorf("drop %d: the ask that was served came %.1f s after the drop, want %.1f s", i+1, at, due)
-		}
-	}
-}
-
 // smooth: a player on the device never ran out of video (it starts once it holds 2 s) and never held under a
 // second when a lump came. Its clock went back only where the provider's own started over (after checked).
 func (r *wreckRun) smooth(t *testing.T) {
@@ -889,22 +858,6 @@ func (r *wreckRun) smooth(t *testing.T) {
 	}
 	if lv.back > r.own {
 		t.Errorf("the stream's clock went backwards %d times; the provider's own started over %d times", lv.back, r.own)
-	}
-}
-
-// playsOn: after an outage on the provider's side a player has video again (it may have run dry meanwhile:
-// the provider had none to send), with no step back but the provider's own (after checked).
-func (r *wreckRun) playsOn(t *testing.T, within float64) {
-	t.Helper()
-	lv := r.v.player(r.p.start)
-	first, least, stalls, stalled := lv.play(2, 1, r.end)
-	t.Logf("a player: first video %.1f s after asking, fewest seconds in hand when a lump came %.1f, %d stalls (%.1f s), video left out at joins %.1f s",
-		first, least, stalls, stalled, lv.skips)
-	if lv.back > r.own {
-		t.Errorf("the stream's clock went backwards %d times; the provider's own started over %d times", lv.back, r.own)
-	}
-	if n := len(lv.t); n == 0 || lv.t[n-1] < r.end-within {
-		t.Errorf("no video in the last %.0f s", within)
 	}
 }
 
@@ -988,132 +941,40 @@ func wreckScenes(t *testing.T, scenes []wreckScene) {
 
 // ---- drops ----
 
-func wreckDropScenes() []wreckScene {
-	// drop: a channel on the usual lumps for end seconds, with a provider set up by set.
-	drop := func(name string, end float64, set func(p *wreckProv), checks func(t *testing.T, r *wreckRun)) wreckScene {
-		return wreckScene{name, func(t *testing.T) func(*testing.T) {
-			p := &wreckProv{fd: wreckLive(wreckShared(), 12, 16, wreckLumps(end-2)), back: 12}
-			set(p)
-			r := wreckGo(t, p, end)
-			return func(t *testing.T) { checks(t, r) }
-		}}
+// letGo: the provider ended the stream, and the device's connection ended with it, within two seconds of the
+// provider's last bytes. (How often the provider was asked is checked in checked.)
+func (r *wreckRun) letGo(t *testing.T) {
+	t.Helper()
+	r.p.mu.Lock()
+	last := r.p.sends[len(r.p.sends)-1].at
+	r.p.mu.Unlock()
+	if gone := r.p.start.Add(secs(r.end)); gone.Sub(last) > 2*time.Second {
+		t.Errorf("the device's connection was open %.1f s after the provider's last bytes; it ends with the provider's stream",
+			gone.Sub(last).Seconds())
 	}
-	out := []wreckScene{
-		// The provider ends the connection in the middle of a lump, in the middle of a packet, and serves the
-		// channel again at once: the viewer notices nothing but the few frames up to the next keyframe.
-		drop("drop, served again at once", 50, func(p *wreckProv) { p.drops = []wreckDrop{{at: 33}} },
-			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{2})
-				r.askedAgain(t, segs, 0)
-				r.smooth(t)
-			}),
-		// Twice on one channel: in the middle of a lump right after a 12 s pause, then (the second connection has
-		// run reopenAfter seconds by then) between two lumps, when the new connection has nothing new to send
-		// until the next lump comes.
-		drop("drop, twice on one channel", 74, func(p *wreckProv) { p.drops = []wreckDrop{{at: 31}, {at: 64.5, clean: true}} },
-			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{3})
-				r.askedAgain(t, segs, 0)
-				r.smooth(t)
-			}),
-		// The provider restarts the channel on its side: 404 for 7 s after the drop. Asked at once, then after
-		// 2, 3 and 5 s: the fourth ask is served.
-		drop("drop, then 404 for 7 s", 58, func(p *wreckProv) { p.drops, p.refuse, p.refuseFor = []wreckDrop{{at: 33}}, 404, 7 },
-			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{5})
-				r.askedAgain(t, segs, 7)
-				r.playsOn(t, 8)
-			}),
-		// A server error for 18 s: the sixth ask, 20 s after the drop, is served.
-		drop("drop, then 503 for 18 s", 67, func(p *wreckProv) { p.drops, p.refuse, p.refuseFor = []wreckDrop{{at: 33}}, 503, 18 },
-			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{6})
-				r.askedAgain(t, segs, 18)
-				r.playsOn(t, 8)
-			}),
-		// The new connection is answered at once and then sends nothing for 8 s: it is waited for (up to twice
-		// reopenWait), not given up on.
-		drop("drop, then a new connection quiet for 8 s", 56, func(p *wreckProv) { p.drops, p.quietEach = []wreckDrop{{at: 33}}, 8 },
-			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{2})
-				r.askedAgain(t, segs, 0)
-				r.playsOn(t, 8)
-			}),
-		// The channel has no video for 10 s after the drop, whoever asks. The first new connection is given up
-		// on after twice reopenWait, about when video comes; if it was, the next ask, 2 s later, has video.
-		drop("drop, then no video for 10 s", 60, func(p *wreckProv) { p.drops, p.quietAll = []wreckDrop{{at: 33}}, 10 },
-			func(t *testing.T, r *wreckRun) {
-				segs := r.checked(t, []int{2, 3})
-				if len(segs) > 1 {
-					resumed := 0.0
-					for _, m := range r.v.marks {
-						if m.off > segs[1].at {
-							resumed = m.at.Sub(r.p.start).Seconds() - r.p.dropped[0]
-							break
-						}
-					}
-					t.Logf("the device's video carried on %.1f s after the drop", resumed)
-					if resumed == 0 || resumed > dropGap+2*reopenWait+reaskBackoff[0]+1.5 {
-						t.Errorf("the device's video carried on %.1f s after the drop; the provider had video again after 10 s", resumed)
-					}
-				} else {
-					t.Errorf("the channel never played again")
-				}
-				r.playsOn(t, 8)
-			}),
-		// A stream that ran under reopenAfter is not asked for again (that protects accounts with one
-		// connection). The device is let go at once, so that its player can ask again itself, with every byte
-		// the provider sent before the drop.
-		{"drop after 14 s, not asked for again", func(t *testing.T) func(*testing.T) {
-			p := &wreckProv{fd: wreckLive(wreckShared(), 12, 16, wreckLumps(30)), back: 12, drops: []wreckDrop{{at: 12}}}
-			r := wreckGo(t, p, 30)
-			time.Sleep(3 * time.Second)
-			return func(t *testing.T) {
-				r.checked(t, []int{1})
-				sent := r.p.sends[len(r.p.sends)-1]
-				if len(r.v.read) != sent.to {
-					t.Errorf("the provider sent %d bytes before its drop, the device was sent %d", sent.to, len(r.v.read))
-				}
-				if r.v.ended.IsZero() || r.v.ended.Sub(sent.at) > time.Second {
-					t.Errorf("the device was not let go within a second of the drop")
-				}
-			}
-		}},
-	}
-	// A 24/7 channel moves on to its next episode (its clock starts over), and 12 s later the provider drops
-	// it. The clock's new start is passed on as the provider sent it. The new connection is on the new episode's
-	// clock, as is the last clock passed on, so it is joined on like any other: at its first keyframe past it.
-	out = append(out, wreckScene{"drop after an episode change", func(t *testing.T) func(*testing.T) {
-		s := wreckBuild(8, wreckPart{secs: 40, clock: 5000}, wreckPart{secs: 60, clock: 0.7, file: true})
-		jump := s.frames[s.parts[1]]
-		p := &wreckProv{fd: wreckLive(s, 12, 16, wreckLumps(54), s.stamped(s.parts[1])), back: 12, drops: []wreckDrop{{at: 33}}}
-		r := wreckGo(t, p, 56)
-		return func(t *testing.T) {
-			segs := r.checked(t, []int{2})
-			r.askedAgain(t, segs, 0)
-			if n := min(jump, len(r.v.read)); !bytes.Equal(r.v.read[:n], s.data[:n]) {
-				t.Errorf("the stream was changed before its clock started over")
-			}
-			if r.own != 1 {
-				t.Errorf("the device was sent the place where the provider's clock starts over %d times, want once", r.own)
-			}
-			r.smooth(t)
-		}
-	}})
-	if wreckLong() {
-		out = append(out,
-			// (the channel is 36 s further on when it plays again: the clock steps ahead that far at the join)
-			drop("drop, then 404 for 40 s", 90, func(p *wreckProv) { p.drops, p.refuse, p.refuseFor = []wreckDrop{{at: 33}}, 404, 40 },
-				func(t *testing.T, r *wreckRun) {
-					segs := r.checked(t, []int{8})
-					r.askedAgain(t, segs, 40)
-					r.playsOn(t, 8)
-				}))
-	}
-	return out
 }
 
-// ---- clocks ----
+// A provider that ends a channel's connection ends it for the devices on it: what it had sent reaches them byte
+// for byte, then their connections end, and the provider is not asked again. A player asks again by itself.
+func wreckDropScenes() []wreckScene {
+	drop := func(name string, d wreckDrop) wreckScene {
+		return wreckScene{name, func(t *testing.T) func(*testing.T) {
+			const end = 50.0
+			p := &wreckProv{fd: wreckLive(wreckShared(), 12, 16, wreckLumps(end-2)), back: 12, drops: []wreckDrop{d}}
+			r := wreckGo(t, p, end)
+			return func(t *testing.T) {
+				r.checked(t, []int{1})
+				r.letGo(t)
+			}
+		}}
+	}
+	return []wreckScene{
+		drop("drop, in the middle of a packet", wreckDrop{at: 33}),
+		drop("drop, between two lumps", wreckDrop{at: 33, clean: true}),
+	}
+}
+
+// ---- the clock ----
 
 // wreckClockScene: a stream sent in lumps, quickly (what matters is the order of the bytes and where reads
 // end, not the pauses). It reaches a device byte for byte.
@@ -1353,8 +1214,8 @@ func wreckRandomScenes(seed int64) []wreckScene {
 			}
 		}})
 	}
-	// A live channel with lumps at times drawn from the seed, dropped once past reopenAfter: in a pause or in a
-	// lump, cut anywhere, the new connection starting 3 to 13 s back.
+	// A live channel with lumps at times drawn from the seed, dropped once: in a pause or in a lump, cut
+	// anywhere. The device has what was sent and is let go.
 	for i := 0; i < drops; i++ {
 		out = append(out, wreckScene{fmt.Sprintf("random drop %d", i+1), func(t *testing.T) func(*testing.T) {
 			rnd := rand.New(rand.NewSource(seed + int64(i)*104729 + 2))
@@ -1370,9 +1231,8 @@ func wreckRandomScenes(seed int64) []wreckScene {
 			return func(t *testing.T) {
 				t.Logf("COAXIAL_ROUGH_SEED=%d: lumps at %.1f s, %.1f s ahead; a drop at %.1f s (between lumps: %v, %d bytes into the lump); the new connection starts %.1f s back",
 					seed, lumps, lead, d.at, d.clean, d.cut, p.back)
-				segs := r.checked(t, []int{2})
-				r.askedAgain(t, segs, 0)
-				r.playsOn(t, 11)
+				r.checked(t, []int{1})
+				r.letGo(t)
 			}
 		}})
 	}
@@ -1492,4 +1352,12 @@ func ecFirstJump(st []ecStamp) (at int, from, to float64) {
 		last[key] = vals[k]
 	}
 	return -1, 0, 0
+}
+
+// lastAt: when a view last got video.
+func lastAt(v *leadView) float64 {
+	if len(v.t) == 0 {
+		return 0
+	}
+	return v.t[len(v.t)-1]
 }
