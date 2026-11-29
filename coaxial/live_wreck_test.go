@@ -974,7 +974,9 @@ func wreckDropScenes() []wreckScene {
 	}
 	return []wreckScene{
 		drop("drop, in the middle of a packet", wreckDrop{at: 33}),
-		drop("drop, between two lumps", wreckDrop{at: 33, clean: true}),
+		// (4 s after the lump at 32 s and 2 s before the next: the provider closes it in the quiet, well after
+		// its last bytes, and the device is let go then, not at the last bytes)
+		drop("drop, in the pause between two lumps", wreckDrop{at: 36, clean: true}),
 	}
 }
 

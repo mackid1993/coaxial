@@ -908,7 +908,7 @@
             if (v !== 'hls') return Promise.resolve(true);
             return ask('Use HLS for this provider?',
               ['Coaxial passes HLS on as your provider sends it and changes only the addresses in it.',
-                'If the provider\'s HLS stalls, or a player freezes on it, Coaxial does not step in. When a provider drops a channel, only MPEG-TS is reconnected for you.',
+                'If the provider\'s HLS stalls, or a player freezes on it, Coaxial does not step in. How it plays is up to your provider and your player.',
                 'A recorder or player that asks for MPEG-TS is fed from the HLS in whole pieces, a few seconds at a time.'],
               'Use HLS',
               'MPEG-TS is the recommended setting. Choose HLS only if your provider or your player needs it.',
