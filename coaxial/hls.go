@@ -68,13 +68,21 @@ type playlist struct {
 	pieces         []string
 	best           string // the best quality on offer, when the playlist lists qualities
 	ended          bool
+	other          bool // HLS that cannot be joined into MPEG-TS (see otherHLS)
 }
+
+// otherHLS: the refusal for HLS whose pieces cannot be joined end to end into MPEG-TS: its sound is in a playlist
+// of its own, or its pieces are fMP4, parts of a file, or locked. The device that asked for MPEG-TS is sent to
+// the channel's HLS address here instead (live in main.go), which is what the provider has. It used to get
+// video with no sound, without a word, in the first case, and 502 after some seconds in the others.
+func otherHLS() error { return &refused{status: 502, hls: true} }
 
 var (
 	extinfRe = regexp.MustCompile(`^#EXTINF:\s*(\d+(?:\.\d*)?)`)
 	nonDigit = regexp.MustCompile(`\D`)
 	nonNum   = regexp.MustCompile(`[^0-9.]`)
 	bwRe     = regexp.MustCompile(`[:,]BANDWIDTH=(\d+)`)
+	soundRe  = regexp.MustCompile(`(?i)[:,]TYPE=AUDIO(,|$)`)
 )
 
 func readPlaylist(text string) (p playlist, err error) {
@@ -106,8 +114,11 @@ func readPlaylist(text string) (p playlist, err error) {
 			}
 		case strings.HasPrefix(line, "#EXT-X-ENDLIST"):
 			p.ended = true
+		case strings.HasPrefix(line, "#EXT-X-MEDIA:") && soundRe.MatchString(line) && uriInTag.MatchString(line):
+			p.other = true // sound in a playlist of its own: the best quality's pieces alone are video with no sound
 		case strings.HasPrefix(line, "#EXT-X-MAP") || strings.HasPrefix(line, "#EXT-X-BYTERANGE") ||
 			strings.HasPrefix(line, "#EXT-X-KEY") && !strings.Contains(line, "METHOD=NONE"):
+			p.other = true
 			return p, errNotHLS // locked, or not whole MPEG-TS files: cannot be joined end to end
 		case line != "" && !strings.HasPrefix(line, "#"):
 			if rate >= 0 {
@@ -162,6 +173,9 @@ func hlsSource(start, agent string, via http.RoundTripper) source {
 				return "", playlist{}, &refused{status: status}
 			}
 			pl, err := readPlaylist(string(data))
+			if pl.other && err == nil {
+				err = errNotHLS
+			}
 			if err != nil || pl.best == "" {
 				return at, pl, err
 			}
@@ -225,6 +239,9 @@ func hlsSource(start, agent string, via http.RoundTripper) source {
 			}
 			if errors.Is(err, errStream) { // no HLS at all: asking again brings none, so the reader is told at once
 				return &refused{status: 502, text: []byte(streamNote)}
+			}
+			if pl.other && !hasLast { // HLS that cannot be joined, seen before anything was handed on
+				return otherHLS()
 			}
 			if err != nil { // no playlist this time: ask again, as a player would (4 tries at start, 9 once playing)
 				misses++
