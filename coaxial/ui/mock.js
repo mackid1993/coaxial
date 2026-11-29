@@ -16,7 +16,7 @@
 
   var secrets = { player: 'x', wg: 'x', providers: ['x', 'x'] };
   var settings = {
-    player: { user: 'david' },
+    player: { user: 'tv' },
     providers: [
       { name: 'Provider One', url: 'https://example.com', user: 'abc', port: 8095, connections: 2, live_tv: 'ts',
         advanced: { stay_under_limit: true, one_per_channel: true, one_per_item: false, locked_to_address: false,
