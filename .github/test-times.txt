@@ -417,6 +417,8 @@ TestStatusPageAsksNoProviderWhilePlaying 2.30
 TestStatusSaysWhyTheVPNIsNotStarted 0.00
 TestSwap 0.00
 TestSwitchThatFailsGoesBack 2.00
+TestTSAskAnsweredWithHLSPlays 0.21
+TestTSAskAnsweredWithTSIsLeftAlone 0.01
 TestTSProviderHLSRequestGetsTheProvidersOwnHLS 0.00
 TestTidy 0.00
 TestTwoBadBuildsByUpdate 0.10

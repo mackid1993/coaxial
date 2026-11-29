@@ -373,6 +373,8 @@ relies on, such as `iptables` and `openvpn`, come from the image and change only
   so recorders carry on. The other way round is not converted: on a `ts` provider, a player that asks for a live
   channel as HLS is passed the provider's own HLS for it, which the provider counts as a connection of its own.
   Coaxial never makes an HLS playlist itself.
+- **A channel the provider only has as HLS.** If a provider answers a channel asked for as MPEG-TS with HLS, Coaxial
+  sends the player to that channel's HLS, so the channel plays as it would straight at the provider.
 - **When a provider ends a channel.** Coaxial closes the channel for every device on it, just as the provider's own
   connection would have ended for a player straight at it. Players reconnect by themselves, and the first one back
   opens the channel again for the others to share. A live MPEG-TS channel that sends nothing for 20 seconds counts

@@ -89,7 +89,8 @@ type refused struct { // the other side said no; carries what to tell the reader
 	status int
 	kind   string
 	text   []byte
-	after  int // seconds to ask again after (Retry-After), when known
+	after  int  // seconds to ask again after (Retry-After), when known
+	hls    bool // a channel asked for as MPEG-TS was answered with an HLS playlist (see tsSource)
 }
 
 func (e *refused) Error() string { return "refused " + strconv.Itoa(e.status) }
@@ -864,14 +865,24 @@ func tsSource(target string, h http.Header, a *askLog) source {
 				text, _ := readAll(r, 65536, 5) // what the provider said, passed on to the player
 				return &refused{status: r.StatusCode, kind: r.Header.Get("Content-Type"), text: text[:min(len(text), 65536)]}
 			}
+			// A provider may answer a channel asked for as MPEG-TS with HLS: a playlist, not a stream. Passed on
+			// as it came, the player got a text file where it asked for video, with addresses that lead nowhere
+			// here, and the channel did not play. It is sent to the channel's HLS instead (live), where the
+			// provider's HLS is passed on with its addresses kept inside this proxy.
+			if strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "mpegurl") {
+				return &refused{status: 502, hls: true}
+			}
 			passOn := passHeaders(r.Header)
 			mu.Lock()
 			ch.hdr = passOn
 			mu.Unlock()
 			buf := make([]byte, 65536)
-			for {
+			for first := true; ; first = false {
 				setWait(r, liveQuiet)
 				n, err := r.Body.Read(buf)
+				if first && bytes.HasPrefix(buf[:n], []byte("#EXTM3U")) { // (a playlist under another content type)
+					return &refused{status: 502, hls: true}
+				}
 				if n > 0 {
 					st.got(n) // (a few sums; a line only after a long silence or every 10 minutes)
 					if !yield(append([]byte(nil), buf[:n]...)) {
@@ -1298,6 +1309,19 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 	mu.Lock()
 	status, e, born, asked := ch.status, ch.refusal, ch.born, ch.asked
 	mu.Unlock()
+	if status != 200 && e != nil && e.hls { // the provider answered with HLS: the channel's HLS address, here
+		to, query, _ := strings.Cut(rt.orig, "?")
+		if strings.HasSuffix(strings.ToLower(to), ".ts") {
+			to = to[:len(to)-3]
+		}
+		if to += ".m3u8"; query != "" {
+			to += "?" + query
+		}
+		lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).
+			Msg("a provider answered a channel asked for as MPEG-TS with HLS; the player is sent to the channel's HLS")
+		sendOn(w, r, to)
+		return
+	}
 	if status != 200 {
 		lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Int("status", status).
 			Msg("a channel could not be opened; the player is told why")
