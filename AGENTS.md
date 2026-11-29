@@ -32,7 +32,7 @@ cleanly, and send it all through the VPN. It is a proxy, not a player.
    build on the player-lead bench (`live_lead_test.go`, first opener and joiner, through a provider drop).
    A change that loses lead is a regression no matter how many frame-exact bugs it fixes.
 5. **Test on real recorded feeds.** Replay a recorded feed at its recorded read timing
-   (`COAXIAL_REPLAY_TS`, `COAXIAL_REPLAY_CLIPS`). Fakes must act like real providers: an opening burst,
+   (`COAXIAL_REPLAY_TS`). Fakes must act like real providers: an opening burst,
    6 to 12 s lumps, reads ending mid-packet, drops, one session per channel, kick-oldest at the cap,
    302 redirects. A fake written to behave the way the fix assumes proves nothing.
 6. **6 to 12 s provider lumps are normal.** Every provider seen sends live MPEG-TS as an opening burst,
@@ -52,8 +52,7 @@ cleanly, and send it all through the VPN. It is a proxy, not a player.
 11. **A test that fails correct design behavior is a bad test.** Delete it; do not change the code to
     satisfy it. Every new live-path test must pass on the game-day build first.
 12. **Coaxial must never be worse than no proxy.** If common open-source players cope with something a
-    provider sends (unflagged keyframes, clock restarts), Coaxial must cope too, with a small fail-safe
-    that leaves normal streams byte-identical.
+    provider sends (unflagged keyframes), Coaxial must cope too, without changing the stream (rule 19).
 13. **Clean up only what you made** (never `docker image prune` on a shared host) and stop your own
     pollers before playback. Public text names no provider, host, device or person; the pre-push scan
     must block the push, not just print.
@@ -80,9 +79,8 @@ cleanly, and send it all through the VPN. It is a proxy, not a player.
     6.7 s; stated 11 s, moving every 11 to 13.3 s), send pieces slowly at times, stand still 10 to
     16 s on busy channels, refuse reopens, and go quiet without closing. The `*_realistic_test.go`
     stand-ins do this; use them, replay real paces logged on a live system where you can, and prove a
-    new test bites by breaking the rule it guards in a scratch copy. The six real-clip replays skip in
-    CI: run them by hand (`COAXIAL_REPLAY_CLIPS`, `COAXIAL_REPLAY_TS`, `COAXIAL_REPLAY_EPISODE`) after
-    any change to the live path or the clock code. Fix every known bug before shipping, not after.
+    new test bites by breaking the rule it guards in a scratch copy. The real-feed replays skip in
+    CI: run them by hand (`COAXIAL_REPLAY_TS`) after any change to the live path. Fix every known bug before shipping, not after.
 17. **A freeze is made to happen on a screen before any code is changed for it.** Reading logs and code
     for a rare freeze produced one wrong fix after another. Force the condition on a stand-in provider
     with the real player engine, in a window someone can watch, on the code as it is; only a change
@@ -94,6 +92,13 @@ cleanly, and send it all through the VPN. It is a proxy, not a player.
     on the code that is running; do not take the chance to remove or rewrite what stands next to it. A
     bench must leave the relay's own reads their own address, as a real system does: one that stamps
     every request with the player's address applies player rules to the relay itself.
+19. **Pass the stream on.** Coaxial hands a player what the provider sent, when it arrives. It may change a
+    stream only for these: sharing one provider connection or session between devices on a channel (with the
+    join after the provider was asked again, `spliceAt`), turning a provider's HLS into MPEG-TS, pointing
+    addresses back at Coaxial and hiding the login, and what an advanced setting a user switched on asks for.
+    It never rewrites timestamps, never makes an HLS playlist of its own, never swaps a session under a
+    player that is only reloading, and never delays an answer to steer a player. A player that misbehaves on
+    the provider's own stream is the player's to fix; do not add code here for it.
 
 ## Incident log
 
@@ -342,6 +347,20 @@ Dates are November 2026. "Commit" is in this repository unless the entry says ot
   player's address applied the wait to the relay's own reader and made the HLS-to-MPEG-TS conversion look
   broken. A test channel handed to a real app was played as MPEG-TS, because the app chose the format.
 - **Lesson:** rules 17 and 18.
+
+### 24. Code that changed the stream is taken out
+
+- **What was decided:** after incidents 16 to 23 each added something that altered a stream or its timing to
+  cover for a player or a provider, the owner ruled that Coaxial passes the stream on (rule 19).
+- **What was removed:** the timestamp rewriting and the replay hold (`clockFix`, `replay.go`; incidents 16, 17
+  and the packet resync of 19), the session renewal behind a reloading player with its learned pace (incidents
+  20 to 22), `unchangedWait` (incident 23), HLS built from a provider's MPEG-TS (`tshls.go`), and the joiner
+  pacing left unreachable since `b5ef606`. About 1,870 program lines.
+- **What stays:** connection sharing and `spliceAt`, re-asking a quiet or ended connection, the new session on a
+  re-tune of a session that stood still 15 s, HLS to MPEG-TS, and the advanced settings.
+- **What to expect:** where a provider's clock starts over, a player now gets that as sent. On a `ts` provider a
+  player asking for HLS is a provider connection of its own.
+- **Lesson:** rule 19. The entries above describe code that is gone; read them as history.
 
 ## Common threads of buffering
 
