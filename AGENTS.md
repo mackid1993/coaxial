@@ -3,8 +3,8 @@
 Every time playback through Coaxial (and the proxies before it) buffered, froze, spun, looped or
 dropped: the real cause, how it was found, the fix, and the rules that came out of it. Read it before
 touching the stream path, anything on a timer, or the tests. Coaxial's job is narrow: pass the
-provider's bytes on as they arrive, share one provider connection per channel, rejoin a dropped channel
-cleanly, and send it all through the VPN. It is a proxy, not a player.
+provider's bytes on as they arrive, share one provider connection per channel, and send it all through
+the VPN. It is a proxy, not a player (rule 19).
 
 ## Rules for anyone changing Coaxial
 
@@ -28,9 +28,9 @@ cleanly, and send it all through the VPN. It is a proxy, not a player.
    stalls through a drop; the broken build fell to 0.3 s. (Earlier write-ups said 9 to 11 s, measured on
    another feed at another moment: compare a change with the bench's own numbers before and after.)
 4. **Never rewrite proven live-path code to fix a rare glitch found only by synthetic tests.** The live
-   path in `main.go` is the game-day build's (`bbbd5bf`). Any change to it must first match or beat that
-   build on the player-lead bench (`live_lead_test.go`, first opener and joiner, through a provider drop).
-   A change that loses lead is a regression no matter how many frame-exact bugs it fixes.
+   path in `main.go` forwards what it reads and nothing more (incident 24). Any change to it must first
+   match or beat the build before it on the player-lead bench (`live_lead_test.go`, first opener and
+   joiner). A change that loses lead is a regression no matter how many frame-exact bugs it fixes.
 5. **Test on real recorded feeds.** Replay a recorded feed at its recorded read timing
    (`COAXIAL_REPLAY_TS`). Fakes must act like real providers: an opening burst,
    6 to 12 s lumps, reads ending mid-packet, drops, one session per channel, kick-oldest at the cap,
@@ -57,17 +57,17 @@ cleanly, and send it all through the VPN. It is a proxy, not a player.
     pollers before playback. Public text names no provider, host, device or person; the pre-push scan
     must block the push, not just print.
 14. **Every wait on a path a player uses is a freeze waiting to happen.** A provider connection can go
-    quiet without closing; Coaxial exists to run through a VPN tunnel, where this happens. Assume the
-    player is simple and never recovers on its own: it waits for whatever Coaxial waits, and a player
-    that does reconnect lands back on the same shared channel. So no wait on a live path may be
-    longer than a player's own (ExoPlayer reads 8 s, AetherEngine 20 s): give up, ask again at once on a
-    new connection, and carry a half-sent piece on with a Range. HLS uses 8 s (`pieceWait`). Live
-    MPEG-TS uses longer waits on purpose: `liveQuiet` 20 s between reads, because healthy providers pause
-    15 to 17 s between lumps, and `firstWait` 12 s for a channel's first answer and video, counted from
-    the ask, so a provider that needs a few seconds still plays as it would straight at a player. When one path gets a timeout fix, check
-    the same rule on every other path (live MPEG-TS, HLS playlists, HLS pieces, the HLS-to-TS bridge)
-    in the same change. Watch for these log lines; each one is a connection that went
-    quiet: `asked again on a new connection`, `stopped part way`, `a channel asked for again`.
+    quiet without closing; Coaxial exists to run through a VPN tunnel, where this happens. A player
+    that reconnects lands back on the same shared channel, so Coaxial may never sit on a dead
+    connection longer than a player would. On live MPEG-TS that means closing it: `liveQuiet` 20 s
+    between reads (healthy providers pause 15 to 17 s between lumps), after which the channel is closed
+    for its devices and each player reconnects by itself (rule 19; Coaxial does not ask again in a
+    player's place). On HLS, where the relay fetches on a player's request, a playlist or piece that
+    sends nothing for 8 s (`pieceWait`) is asked for again at once on a new connection and a half-sent
+    piece is carried on with a Range. When one path gets a timeout fix, check the same rule on every
+    other path (live MPEG-TS, HLS playlists, HLS pieces, the HLS-to-TS bridge) in the same change. Watch
+    for these log lines; each one is a connection that went quiet: `asked again on a new connection`,
+    `stopped part way`, `a channel sent nothing for too long and was closed`.
 15. **Do not stop until the owner's freeze is found in our code.** When he reports freezes, the answer
     is never "the provider paused" or "it can't be reproduced". List every wait, retry and timeout on
     the path his device uses, read each one, and test each with a fake that goes quiet (not one that
