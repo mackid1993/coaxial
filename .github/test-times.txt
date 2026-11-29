@@ -1,5 +1,4 @@
 FuzzAPIStream 0.00
-FuzzCutter 0.00
 FuzzPlaylist 0.00
 FuzzTSReaders 0.00
 TestAPIKeepsLoginHidden 0.01
@@ -50,7 +49,6 @@ TestClockJumpOneClockOnly 0.67
 TestClockJumpReplayLeftOut 5.71
 TestClockJumpSplicePCROnly 0.12
 TestCrossSitePosts 0.00
-TestCutterPieceBounded 0.10
 TestEarlyJoinerNotPaced 0.00
 TestEpisodeChangeSynthetic 0.32
 TestErrorPageKeepsLoginHidden 0.10
@@ -65,7 +63,6 @@ TestFilmSeekAnswersPassUnchanged 0.01
 TestFilmSeekWhileTheFirstReadRuns 12.11
 TestFilmWatchedAsHLSCountsAsPlayingWhateverThePiecesType 0.02
 TestFirstChoiceAtOnce 0.00
-TestFirstPieceAtKeyframe 0.00
 TestFollowUpWithinLimit 0.12
 TestForwardWaitRace 0.01
 TestFrontdoorBackToLiveFromCatchUp 0.12
@@ -91,10 +88,6 @@ TestHLSChannelDownOneOpenForEachAsk 11.01
 TestHLSChannelForAPlayerInAWebPage 0.00
 TestHLSEndedSessionStillReopenedOnce 0.00
 TestHLSFirstOpenQuietTunesLikeAPlayer 8.00
-TestHLSFromTSChannelChangeFreesOldOnOneConnection 0.53
-TestHLSFromTSRealisticFirstOpenAnsweredLateThenQuiet 12.14
-TestHLSFromTSRealisticFirstOpenQuietAskedAgain 12.19
-TestHLSFromTSRealisticJoinInPause 31.22
 TestHLSLearnedPaceIsKeptForTheNextTune 16.04
 TestHLSLearnedPaceThroughRetunesIsKeptForTheNextTune 18.12
 TestHLSLivePieceWithoutLengthEndsNormally 0.00
@@ -150,11 +143,6 @@ TestLimitTypedInAndLiveChannels 0.19
 TestListErrorPageKeepsLoginHidden 0.00
 TestLiveChannelKeepsMemoryBoundedOverALongStream 10.58
 TestLiveDroppedChannelLeavesNoPhantom 5.30
-TestLiveHLSFromTSChannelChangeFreesTheOldChannel 0.12
-TestLiveHLSFromTSKeptWhenAnotherLineOpens 1.50
-TestLiveHLSFromTSPlaysTheChannelWhole 20.04
-TestLiveHLSFromTSThroughAProviderDrop 0.00
-TestLiveHLSFromTSViewerGoesAwayAndComesBack 48.16
 TestLiveHLSRoughProviderPassesStraightThrough 15.70
 TestLiveHoldNotKeptAfterOpen 1.03
 TestLiveMatch 0.00
@@ -173,7 +161,6 @@ TestLiveTSRealisticFirstOpenQuietAskedAgain 56.00
 TestLiveTSRealisticPauseWithJoiner 30.52
 TestLiveTSRealisticPausedViewerOnHighRateChannelKept 34.01
 TestLiveTSRealisticProbeThenPlay 8.01
-TestLiveTSRealisticRecordingBesideHLSViewerOneAddress 20.21
 TestLiveTSRealisticSmallBufferPlayerKept 27.01
 TestLiveTSRealisticViewerZapsAwayFromRecording 26.00
 TestLiveTSReaskQuietBeforeFirstByteAskedAgain 53.14
@@ -208,7 +195,6 @@ TestNoCommandsOtherwiseSpelled 0.00
 TestNoNumberNoLimit 0.05
 TestNoOpenVPNScripts 0.00
 TestOldConnectionsMoved 0.01
-TestOneAddressTwoChannelsAsHLSFromTSKeepsBoth 17.13
 TestOneFailedLookIsNotDown 0.02
 TestOnePerChannel 0.21
 TestOnePerChannelCatchUpHLSPieces 0.00
@@ -269,7 +255,6 @@ TestRefusalWithNoLimitTypedNamesNoNumber 0.00
 TestRestartUnderACatchUpViewer 9.93
 TestRestartUnderAnHLSCatchUpViewer 0.15
 TestRestartUnderAnHLSViewer 0.16
-TestRestartUnderAnHLSViewerOfAnMPEGTSProvider 12.58
 TestRestartUnderAnMPEGTSViewer 1.88
 TestRewriteLocation 0.00
 TestSameLoginOnTwoPortsIsOneChannel 0.00
@@ -291,7 +276,6 @@ TestStatusPageAsksNoProviderWhilePlaying 2.30
 TestStatusSaysWhyTheVPNIsNotStarted 0.00
 TestSwap 0.00
 TestSwitchThatFailsGoesBack 2.00
-TestTSChannelAsHLSForAPlayerInAWebPage 2.04
 TestTidy 0.00
 TestTwoBadBuildsByUpdate 0.07
 TestTwoBadBuildsInARow 0.06

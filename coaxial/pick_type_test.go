@@ -16,7 +16,7 @@ func TestPickStream(t *testing.T) {
 		types []byte
 		want  int
 	}{{[]byte{0x1b}, 0x100}, {[]byte{0x0f}, 0x100}, {[]byte{0x0f, 0x1b}, 0x101}, {[]byte{0x1b, 0x0f}, 0x100}, {[]byte{0x0f, 0x0f, 0x1b}, 0x102}} {
-		if got := pickStream(table(c.types...)); got != c.want {
+		if got, _ := pickType(table(c.types...)); got != c.want {
 			t.Errorf("streams %v: got %#x, want %#x", c.types, got, c.want)
 		}
 	}

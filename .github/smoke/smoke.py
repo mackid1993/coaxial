@@ -11,9 +11,6 @@ check: a player. Through the proxy part of the image it logs in, is refused with
        status page and watches the channel; what it is sent must be, byte for byte, what the stand-in sent.
        Then it watches the channel as HLS and opens the catch-up, following every address the way a player
        does: none may lead anywhere but the proxy, and every piece must be what the stand-in sent.
-       Last it watches the second channel as HLS on the port whose provider is set to MPEG-TS: that HLS is cut
-       from the channel's MPEG-TS by the proxy itself, and its pieces must be the stand-in's packets, cut at
-       its keyframes, while a recorder reads the same channel as MPEG-TS over the same one connection.
 """
 import json
 import sys
@@ -112,22 +109,6 @@ def real_channel():
 
 def real_ts():
     return b"".join(p for _, p in real_channel())
-
-
-def real_pieces():
-    """The pieces the proxy must cut the real channel into: one per keyframe that is followed by another. Each
-    is the tables that stood before its keyframe, then every video and sound packet up to the next keyframe."""
-    pieces, tables, now = [], [], None
-    for kind, p in real_channel():
-        if kind == "table":
-            tables.append(p)
-            continue
-        if kind == "key":
-            if now is not None:
-                pieces.append(bytes(now))
-            now = bytearray(b"".join(tables[-2:]))
-        now += p
-    return pieces
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -341,63 +322,6 @@ def check_hls(hls, provider, want):
     want(same == len(pieces) and same > 0, "the catch-up's pieces are byte for byte what the provider sent (%d of %d)" % (same, len(pieces)))
 
 
-def check_hls_from_ts(base, provider, want):
-    """Live HLS on the port whose provider is set to MPEG-TS: the proxy cuts it from the channel's MPEG-TS."""
-    expected = real_pieces()
-    status, body, at, away = play("%s/live/%s/%s/3.m3u8" % (base, EASY_USER, EASY_PASS), base)
-    text = body.decode("utf-8", "replace")
-    pieces, first = listed(text)
-    want(status == 200 and "#EXTM3U" in text and len(pieces) >= 2 and first is not None and not away,
-         "a channel of the MPEG-TS provider is served as HLS (%d, %d pieces%s)" % (status, len(pieces), ", sent away to " + away if away else ""))
-    # The stand-in sent all it has at once, so the playlist comes to hold every piece that can be cut from it
-    # (one per keyframe that is followed by another), and stays so.
-    began = first
-    for _ in range(50):
-        if len(pieces) >= len(expected) or status != 200:
-            break
-        time.sleep(0.1)
-        status, body, _, away = play(at, base)
-        text = body.decode("utf-8", "replace")
-        pieces, first = listed(text)
-    want(status == 200 and len(pieces) == len(expected) and first == began and "#EXT-X-ENDLIST" not in text,
-         "its playlist names the %d pieces the stand-in's keyframes make, from the same first number, and has no end mark (%d pieces, first %s then %s)"
-         % (len(expected), len(pieces), began, first))
-    lengths = [l.strip() for l in text.splitlines() if l.startswith("#EXTINF:")]
-    want(lengths and all(l == "#EXTINF:4.000," for l in lengths) and "#EXT-X-TARGETDURATION:4\n" in text,
-         "every piece is given as 4 s long, the time from one keyframe to the next (%s)" % ", ".join(sorted(set(lengths))))
-    full = [urljoin(at, p) for p in pieces]
-    off = [a for a in full if urlparse(a).netloc != urlparse(base).netloc]
-    want(not off, "every piece's address, worked out the way a player does, leads to the proxy (%s)"
-         % (off[0] if off else "%d of %d" % (len(full), len(full))))
-    same, tables = 0, 0
-    for i, a in enumerate(full):
-        s, data, _, away = play(a, base)
-        same += s == 200 and not away and i < len(expected) and data == expected[i]
-        tables += len(data) > 376 and data[1] & 0x1F == 0 and data[2] == 0 and data[189:191] == b"\x50\x00"
-    want(tables == len(full) and tables > 0, "every piece starts with the program tables (%d of %d)" % (tables, len(full)))
-    want(same == len(full) and same > 0,
-         "the pieces are the stand-in's video and sound packet for packet, cut at its keyframes (%d of %d)" % (same, len(full)))
-    # A recorder reads the same channel as MPEG-TS meanwhile: it shares the HLS viewer's connection.
-    got, sent = b"", real_ts()
-    try:
-        with urllib.request.urlopen("%s/live/%s/%s/3.ts" % (base, EASY_USER, EASY_PASS), timeout=6) as r:
-            while len(got) < 188 * 1000:
-                chunk = r.read1(1 << 16)
-                if not chunk:
-                    break
-                got += chunk
-    except (OSError, urllib.error.HTTPError) as e:
-        want(False, "a recorder reads the same channel as MPEG-TS (%s)" % e)
-    want(len(got) >= 188 * 1000 and got[:188 * 1000] == sent[:188 * 1000],
-         "a recorder on the same channel is sent its MPEG-TS from the start, byte for byte (%d bytes)" % len(got))
-    status, body, _, _ = play(at, base)
-    want(status == 200 and listed(body.decode("utf-8", "replace")) == (pieces, began),
-         "asked for again, the playlist is the same: the stand-in has sent nothing more (%d)" % status)
-    n = json.loads(get(provider + "/smoke/counts")[1])
-    want(n["real_ts"] == 1 and n["real_m3u8"] == 0,
-         "the provider was asked for that channel once, as MPEG-TS, for both devices, and never as HLS (%d and %d)" % (n["real_ts"], n["real_m3u8"]))
-
-
 def check(base, hls="", provider=""):
     bad = []
 
@@ -451,7 +375,6 @@ def check(base, hls="", provider=""):
 
     if hls:
         check_hls(hls, provider, want)
-        check_hls_from_ts(base, provider, want)
 
     print("smoke test: %s" % ("FAILED: " + "; ".join(bad) if bad else "all passed"), flush=True)
     return 1 if bad else 0

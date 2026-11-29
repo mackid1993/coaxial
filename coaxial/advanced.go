@@ -345,19 +345,10 @@ func (f *front) conns() []*conn {
 		if ch.provider != f.base || ch.owner != nil && ch.owner != f || ch.done {
 			continue
 		}
-		id, sg := lastPart(ch.key), segmenters[ch.key]
+		id := lastPart(ch.key)
 		who := map[string]bool{}
 		for rd := range ch.readers {
-			if sg == nil || sg.rd != rd {
-				who[rd.who] = true
-			}
-		}
-		if sg != nil && sg.ch == ch {
-			for d, t := range sg.players {
-				if now-t <= 3*sg.target() || sg.waiting[d] > 0 {
-					who[d] = true
-				}
-			}
+			who[rd.who] = true
 		}
 		if strings.HasPrefix(ch.key, "/hls ") {
 			if c := live[id]; c != nil { // fed from that session: its readers are on it

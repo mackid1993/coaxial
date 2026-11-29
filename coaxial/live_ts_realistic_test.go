@@ -2,12 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"net/http"
-	"os"
-	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -168,34 +162,6 @@ func TestLiveTSRealisticViewerZapsAwayFromRecording(t *testing.T) {
 	}
 }
 
-// One device address records channel 7 as MPEG-TS while it shows channel 8 as HLS built from the MPEG-TS (a TV
-// recording one channel and showing another), on an account with two connections. The recording starting is
-// not the viewer leaving channel 8: its builder and provider connection stay, and its playlist carries on.
-// Guards releaseFor (one address may read two channels on an account with more than one connection) where
-// live MPEG-TS calls it.
-func TestLiveTSRealisticRecordingBesideHLSViewerOneAddress(t *testing.T) {
-	p := newTSRealProv(t, 1, 2)
-	f7, f8 := rpBuild(40, 1000, 27), rpBuild(40, 5000, 27)
-	p.add("7", &rpChannel{feed: f7, lumps: rpLumps(14, 6, 12, 18), back: 8})
-	p.add("8", &rpChannel{feed: f8, lumps: rpLumps(14, 6, 12, 18), back: 8})
-	base := rpFront(t, p, "ts", "2")
-	const dev, end = "192.0.2.30", 20.0
-	ctx, cancel := context.WithTimeout(context.Background(), time.Until(p.start.Add(secs(end))))
-	defer cancel()
-	pl := rpPlay(ctx, t, p, base, dev, "/live/tv/easy/8.m3u8", 2)
-	p.until(ctx, 4)
-	recorder := rpRead(ctx, p, base, dev, "/live/tv/easy/7.ts", 0, 0)
-	rpWaitAll(recorder)
-	time.Sleep(200 * time.Millisecond)
-	if a7, a8 := p.asked("7"), p.asked("8"); a7 != 1 || a8 != 1 {
-		t.Errorf("the provider was asked for channel 7 %d times and channel 8 %d times, want once each", a7, a8)
-	}
-	rpExact(t, "the recording", recorder, f7.data, f7.upTo(14-8), f7.upTo(18+14)) // (opened at 4 s: its burst starts 8 s back)
-	pl.mu.Lock()
-	defer pl.mu.Unlock()
-	rpSteady(t, "the HLS viewer", pl)
-}
-
 // rpSteady: an HLS player's playlists carried on as one: no failed request, no end, the media sequence never
 // going back, and no piece marked as not following on after the first one it was given (a builder made anew
 // marks its first piece so; the discontinuity sequence itself steps up when that piece leaves the list). (pl.mu
@@ -224,45 +190,6 @@ func rpSteady(t *testing.T, who string, pl *rpPlayer) {
 	}
 }
 
-// A device watches a channel as MPEG-TS; a second device asks for it as HLS halfway through a 17 s provider
-// pause. The builder starts from the joiner's cushion: the HLS player gets its first playlist at once (a player
-// waits 8 s for an answer before it gives up), then rides out the rest of the pause on the same playlist, which
-// carries on when the provider does. The provider is asked once.
-// Guards segMinFirst/segWait (the first playlist waits only when it must) and liveQuiet on the shared stream.
-func TestHLSFromTSRealisticJoinInPause(t *testing.T) {
-	p := newTSRealProv(t, 1, 0)
-	feed := rpBuild(60, 1000, 27)
-	const pauseFrom, pauseTo, end = 6.0, 23.0, 31.0
-	p.add("7", &rpChannel{feed: feed, lumps: rpLumps(18, pauseFrom, pauseTo, 29), back: 8})
-	base := rpFront(t, p, "ts", "")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Until(p.start.Add(secs(end))))
-	defer cancel()
-	viewer := rpRead(ctx, p, base, "192.0.2.40", "/live/tv/easy/7.ts", 0, 0)
-	p.until(ctx, 13)
-	pl := rpPlay(ctx, t, p, base, "192.0.2.41", "/live/tv/easy/7.m3u8", 2)
-	rpWaitAll(viewer)
-	time.Sleep(200 * time.Millisecond)
-	if n := p.asked("7"); n != 1 {
-		t.Errorf("the provider was asked %d times, want once", n)
-	}
-	rpExact(t, "the MPEG-TS viewer", viewer, feed.data, 0, feed.upTo(29+18))
-	pl.mu.Lock()
-	defer pl.mu.Unlock()
-	if pl.firstList < 0 || pl.firstList > 3 {
-		t.Errorf("the HLS player got its first playlist %.1f s after asking, want within 3 s", pl.firstList)
-	}
-	rpSteady(t, "the HLS player", pl)
-	after := 0
-	for _, at := range pl.pieceAt {
-		if at > pauseTo {
-			after++
-		}
-	}
-	if after < 2 {
-		t.Errorf("the HLS player got %d pieces after the pause (pieces at %v)", after, pl.pieceAt)
-	}
-}
-
 // A media server tunes a channel the way FFmpeg-based ones do: it opens it, reads a second of it to learn what
 // is in it, hangs up, and asks again a moment later to play it. That is one tune: the provider is asked once,
 // and the second ask is handed everything kept so far at once, from the start, as the first was.
@@ -288,66 +215,4 @@ func TestLiveTSRealisticProbeThenPlay(t *testing.T) {
 		t.Errorf("a probe and the play right after it had the provider asked %d times, want once", n)
 	}
 	rpExact(t, "the play after the probe", play, feed.data, 0, feed.upTo(6+14))
-}
-
-// On a recorded feed at its recorded read timing (skips without COAXIAL_REPLAY_TS): a device watches a channel as
-// MPEG-TS and a second device asks for it as HLS built from the MPEG-TS. The builder starts from the joiner's
-// cushion (joinSeconds of video) and cuts pieces only at keyframes the stream marks; the cushion must already
-// hold segMinFirst pieces, so the first playlist is answered at once. Otherwise it waits for the provider's next
-// lumps (up to segWait, 20 s), and a player gives up on an answer after 8 s.
-// The HLS device comes at three moments, each on a channel of its own watched from the start: early, while the
-// provider's opening burst still counts in the channel's measured rate (the cushion then holds more video than
-// joinSeconds), and twice later, when the cushion is about joinSeconds of video and holds about two pieces.
-func TestHLSFromTSRealisticJoinerFirstPlaylistReplay(t *testing.T) {
-	path := os.Getenv("COAXIAL_REPLAY_TS")
-	if path == "" {
-		t.Skip("COAXIAL_REPLAY_TS names no recorded feed")
-	}
-	fd := replayFeed(t, path)
-	joins := map[string]float64{"7": 12, "8": 30, "9": 45} // channel: when the HLS device asks for it
-	start := time.Now()
-	asked := map[string]*atomic.Int32{}
-	for id := range joins {
-		asked[id] = &atomic.Int32{}
-	}
-	fp := newFakeProv(t, true, func(_ *fakeProv, w http.ResponseWriter, r *http.Request) bool {
-		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/live/realU/realP/"), ".ts")
-		if n := asked[id]; n != nil && r.URL.Path == "/live/realU/realP/"+id+".ts" {
-			leadProvider(fd, start, 1e9, n)(w, r) // (every channel plays the same recording from the same moment)
-			return true
-		}
-		return false
-	})
-	_, base := limFront(t, fp, "ts", "", advanced{})
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	p := &tsRealProv{start: start, scale: 1}
-	var viewers []*rpReader
-	var wg sync.WaitGroup
-	k := 0
-	for id, joinAt := range joins {
-		k++
-		viewers = append(viewers, rpRead(ctx, p, base, fmt.Sprintf("192.0.2.%d", 61+2*k), "/live/tv/easy/"+id+".ts", 0, 0))
-		wg.Add(1)
-		go func(dev string) {
-			defer wg.Done()
-			p.until(ctx, joinAt)
-			from := p.wall()
-			st, list, _ := rpGet(t, base, dev, "/live/tv/easy/"+id+".m3u8")
-			took := p.wall() - from
-			pieces, _, _, _, _ := rpList(list)
-			t.Logf("HLS player joining at %.0f s: first playlist %d with %d pieces after %.1f s", joinAt, st, len(pieces), took)
-			if st != 200 || took > 1.5 { // (segmenterFor: the joiner's cushion makes the first pieces ready straight away)
-				t.Errorf("HLS player joining a channel watched as MPEG-TS at %.0f s: first playlist answered %d after %.1f s, want at once", joinAt, st, took)
-			}
-		}(fmt.Sprintf("192.0.2.%d", 62+2*k))
-	}
-	wg.Wait()
-	cancel()
-	rpWaitAll(viewers...)
-	for id, n := range asked {
-		if n.Load() != 1 {
-			t.Errorf("channel %s: the provider was asked %d times, want once", id, n.Load())
-		}
-	}
 }

@@ -66,8 +66,8 @@ cleanly, and send it all through the VPN. It is a proxy, not a player.
     MPEG-TS uses longer waits on purpose: `liveQuiet` 20 s between reads, because healthy providers pause
     15 to 17 s between lumps, and `firstWait` 12 s for a channel's first answer and video, counted from
     the ask, so a provider that needs a few seconds still plays as it would straight at a player. When one path gets a timeout fix, check
-    the same rule on every other path (live MPEG-TS, HLS playlists, HLS pieces, the HLS-to-TS bridge,
-    HLS built from TS) in the same change. Watch for these log lines; each one is a connection that went
+    the same rule on every other path (live MPEG-TS, HLS playlists, HLS pieces, the HLS-to-TS bridge)
+    in the same change. Watch for these log lines; each one is a connection that went
     quiet: `asked again on a new connection`, `stopped part way`, `a channel asked for again`.
 15. **Do not stop until the owner's freeze is found in our code.** When he reports freezes, the answer
     is never "the provider paused" or "it can't be reproduced". List every wait, retry and timeout on

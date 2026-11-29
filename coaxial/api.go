@@ -177,9 +177,7 @@ func statusData() map[string]any {
 	}
 	for _, c := range channels {
 		for rd := range c.readers {
-			if rd.kind != "HLS built from MPEG-TS" { // (its players have rows of their own, below)
-				row(rd.who, rd.id, rd.port, rd.kind, now-rd.came, rd.written.Load())
-			}
+			row(rd.who, rd.id, rd.port, rd.kind, now-rd.came, rd.written.Load())
 		}
 	}
 	for _, h := range hlsRows {
@@ -263,9 +261,7 @@ func playingNow() []any {
 	}
 	for _, c := range channels {
 		for rd := range c.readers {
-			if rd.kind != "HLS built from MPEG-TS" { // (its players are counted below)
-				out = append(out, map[string]any{"device": rd.who})
-			}
+			out = append(out, map[string]any{"device": rd.who})
 		}
 	}
 	for _, h := range hlsRows {

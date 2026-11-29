@@ -407,7 +407,7 @@
     renderLive();
   }
 
-  var FORMAT_SHORT = { 'MPEG-TS fed from HLS': 'TS from HLS', 'HLS built from MPEG-TS': 'HLS from TS' };
+  var FORMAT_SHORT = { 'MPEG-TS fed from HLS': 'TS from HLS' };
 
   // Durations tick every second between polls so the table feels live.
   function tickClock() {

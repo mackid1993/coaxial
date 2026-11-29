@@ -111,12 +111,10 @@ var errStop = errors.New("the feed's reader stopped")
 // same way, twice at most, while anyone waits. It was answered 504 instead, with no new connection made.
 // firstWait: seconds a channel's first provider connection may take to answer and to send its first video before
 // it is asked again (firstQuiet). A provider's opening burst comes within a second; a player straight at the
-// provider waits 8 s (Media3) to 20 s (AetherEngine) before it reconnects, and a playlist of HLS built from the
-// MPEG-TS waits segWait (20 s) for its first pieces, so the new connection must come well before that. Both are
+// provider waits 8 s (Media3) to 20 s (AetherEngine) before it reconnects, so the new connection must come well before that. Both are
 // counted from the ask, connecting included: the new connection goes out at most 13 s after it (an answer in the
 // last second still gets one for its first video, see leftOf). The first video used to get firstWait again once
-// the answer came, so an answer at 11 s that then sent nothing was asked again only after 23 s, once that
-// playlist had been answered 504. A provider that never answers in time is asked 3 times (about 36 to 39 s). It stays above the slowest first answer a player straight at the provider
+// the answer came, so an answer at 11 s that then sent nothing was asked again only after 23 s. A provider that never answers in time is asked 3 times (about 36 to 39 s). It stays above the slowest first answer a player straight at the provider
 // would still play (AetherEngine waits 20 s): a provider that needs 9 s plays, as it would without Coaxial.
 const firstWait = 12
 
@@ -1719,15 +1717,11 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 	mu.Lock()
 	ch := channels[key]
 	first := ch == nil
-	if !first { // moving onto a channel already open: an HLS builder this device left goes too
-		releaseFor(rt.f, provider, rt.client, key)
-	}
 	if first {
 		// Changing channel: the hang-up on the old one and this request arrive in either order. Channels of
 		// this provider nobody reads go now; a hang-up just behind gets 30 ms; the provider gets dropGap to see it.
 		was := lastOpen[lineOf(provider, rt.f)]
 		lastOpen[lineOf(provider, rt.f)] = opened{mono(), key}
-		releaseFor(rt.f, provider, rt.client, key)
 		var mine []*channel
 		live := false
 		for _, c := range channels {

@@ -1112,11 +1112,6 @@ func playlistRequest(w http.ResponseWriter, r *http.Request, rt *route) error {
 		}
 		return servePlaylist(w, status, hd, data, final, rt.f, film, r)
 	}
-	if rt.f.mode == "ts" { // a ts provider: live HLS is built from the shared MPEG-TS stream
-		if done, err := hlsFromTS(w, r, rt.client, provider, uri, opath, q, port, rt.f); done {
-			return err
-		}
-	}
 	if !chRe.MatchString(opath) && rt.f.catchUpOf(&url.URL{Path: opath, RawQuery: oquery}) != "" {
 		return catchUpPlaylist(w, r, rt, h, opath, oquery, film)
 	}

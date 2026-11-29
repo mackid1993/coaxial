@@ -126,21 +126,3 @@ func TestHLSChannelForAPlayerInAWebPage(t *testing.T) {
 			resp.StatusCode, resp.Header.Get("Access-Control-Allow-Origin"))
 	}
 }
-
-// The provider's live TV is MPEG-TS and the playlist is made here (tshls.go). The provider's own headers for the
-// stream are already put on the playlist and its pieces; the redirect to the channel's folder comes before them.
-func TestTSChannelAsHLSForAPlayerInAWebPage(t *testing.T) {
-	p := &tsHLSProv{s: wreckBuild(11, wreckPart{secs: 30, clock: 1000}), burst: 12,
-		asks: map[string]int{}, open: map[string]int{}, closed: map[string]time.Time{}}
-	fp := newFakeProv(t, false, func(_ *fakeProv, w http.ResponseWriter, r *http.Request) bool {
-		if !strings.HasPrefix(r.URL.Path, "/live/realU/realP/") || !strings.HasSuffix(r.URL.Path, ".ts") {
-			return false
-		}
-		w.Header().Set("Access-Control-Allow-Origin", "*") // (a provider that allows web pages)
-		p.serve(w, r)
-		return true
-	})
-	_, base := limFront(t, fp, "ts", "", advanced{})
-	pagePlays(t, base, "/live/tv/easy/7.m3u8")
-	plainRedirect(t, base, "/live/tv/easy/7.m3u8")
-}

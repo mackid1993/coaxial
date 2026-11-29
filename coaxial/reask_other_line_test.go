@@ -16,8 +16,7 @@ import (
 
 // reaskCase: one such sequence against a stand-in provider of its own. connections: what is typed in for the
 // recorder's account. other: the second provider in the settings the TV asks through (nil: the recorder's own).
-// tvStatus: the answer the TV must get (0: the TV plays its channel as HLS, which is built from the channel's
-// MPEG-TS, and whatever it is answered counts). asks: how often channel 12 must have been asked for in the end.
+// tvStatus: the answer the TV must get. asks: how often channel 12 must have been asked for in the end.
 // a: the recorder's account's advanced options (left out: none set).
 func reaskCase(t *testing.T, connections number, other *provider, tvStatus, asks int, a ...advanced) {
 	var asked atomic.Int32
@@ -85,22 +84,12 @@ func reaskCase(t *testing.T, connections number, other *provider, tvStatus, asks
 		}
 	}()
 	time.Sleep(time.Until(began.Add(secs(reopenAfter - 5)))) // the TV opens channel 13, 7 s before the drop
-	if tvStatus == 0 {
-		go func() {
-			req, _ := http.NewRequest("GET", tvBase+"/__ch/live/tv/easy/13.m3u8/__index.m3u8", nil)
-			req.Header.Set("X-Dev", "192.0.2.2")
-			if r, err := devClient.Do(req); err == nil {
-				body(r)
-			}
-		}()
-	} else {
-		tv := ask(t, tvBase, "192.0.2.2", "/live/tv/easy/13.ts")
-		if tv.StatusCode != tvStatus {
-			t.Fatalf("the TV's channel: %d %q, want %d", tv.StatusCode, body(tv), tvStatus)
-		}
-		defer tv.Body.Close()
-		go io.Copy(io.Discard, tv.Body)
+	tv := ask(t, tvBase, "192.0.2.2", "/live/tv/easy/13.ts")
+	if tv.StatusCode != tvStatus {
+		t.Fatalf("the TV's channel: %d %q, want %d", tv.StatusCode, body(tv), tvStatus)
 	}
+	defer tv.Body.Close()
+	go io.Copy(io.Discard, tv.Body)
 	time.Sleep(time.Until(began.Add(secs(reopenAfter + 4)))) // 2 s after the provider ended the recorder's channel
 	before := got.Load()
 	time.Sleep(time.Second)
@@ -124,19 +113,11 @@ func TestReaskAfterAnotherChannelOpened(t *testing.T) {
 		t.Parallel()
 		reaskCase(t, "1", &provider{Name: "Line 2", User: "lineU", Password: "lineP", Port: "18602", LiveTV: "ts", Connections: "1"}, 200, 2)
 	})
-	t.Run("on another account, opened as HLS: asked again", func(t *testing.T) {
-		t.Parallel()
-		reaskCase(t, "1", &provider{Name: "Line 2", User: "lineU", Password: "lineP", Port: "18602", LiveTV: "ts", Connections: "1"}, 0, 2)
-	})
 	// One account, as nearly every setup has: nothing changes. With no number typed in, the account is taken to
 	// allow one connection: the channel just opened ended the recorder's, and asking again would end that one.
 	t.Run("on the same account, no limit typed in: not asked again", func(t *testing.T) {
 		t.Parallel()
 		reaskCase(t, "", nil, 200, 1)
-	})
-	t.Run("on the same account, opened as HLS: not asked again", func(t *testing.T) {
-		t.Parallel()
-		reaskCase(t, "", nil, 0, 1)
 	})
 	// One account with its one connection typed in: the TV is turned away, so its channel was never opened and
 	// the recorder's channel is asked for again.
