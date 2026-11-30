@@ -7,8 +7,9 @@
   </picture>
 </p>
 
-Coaxial puts your IPTV providers behind a VPN without installing anything on your devices. It is one container with the
-VPN ([gluetun](https://github.com/qdm12/gluetun)) built in: one image, one folder, one settings file. Your players log
+Coaxial puts your IPTV providers behind a VPN without installing anything on your devices. It is one container that
+runs the VPN ([gluetun](https://github.com/qdm12/gluetun)) for you, downloaded from gluetun's own registry when the
+container first starts: one image, one folder, one settings file. Your players log
 in to Coaxial with one login that you choose, instead of logging in to the provider. The part of Coaxial that talks to
 your providers is started only after the VPN is up.
 
@@ -232,7 +233,7 @@ restart the container. If the file is missing at start, Coaxial writes `settings
 | `ui.log_level` | How much goes into the log: `everything`, `detailed` (also when left out), `normal` or `quiet`. See [The log](#the-log). |
 | `vpn` | gluetun's settings. Every key but `extra`, `update_hours` and `gluetun_version` is a gluetun variable written in small letters: `wireguard_private_key` is `WIREGUARD_PRIVATE_KEY`, `service_provider` and `type` are `VPN_SERVICE_PROVIDER` and `VPN_TYPE`. The VPN service must be set. |
 | `vpn.update_hours` | How often, in hours, gluetun refreshes its list of your VPN service's servers by itself (its `UPDATER_PERIOD`). 0, never, if left out: gluetun downloads the list through the VPN on its own timer whatever is playing, so Coaxial leaves it off and `Refresh server list` does it when you ask. Set a number to turn it on anyway. |
-| `vpn.gluetun_version` | Which gluetun program runs: `latest` (also when left out), a tag of gluetun's image such as `v3.41.3` to stay on one version, or `builtin` to fetch nothing and run the one in this image. |
+| `vpn.gluetun_version` | Which gluetun program runs: `latest` (also when left out) or a tag of gluetun's image such as `v3.41.3` to stay on one version. (`builtin`, from earlier versions, reads as `latest`: the image holds no copy of gluetun.) |
 | `WIREGUARD_MTU` (under `vpn.extra`) | WireGuard's packet size. Coaxial sets 1320, gluetun's long-standing default, so the tunnel never depends on a size found at start. Set a number here only if your VPN service asks for one. |
 | `vpn.extra` | Any other gluetun variable under its own name, such as `OPENVPN_PROTOCOL`. It is applied last, so it wins over the settings above. Refused here and under `vpn`, because anyone who can reach the web page could use them: gluetun's `..._COMMAND` variables, OpenVPN options that run programs (such as `--up`) in `OPENVPN_FLAGS`, `HTTP_CONTROL_SERVER_*` settings other than `HTTP_CONTROL_SERVER_LOG`, and values on more than one line (except the OpenVPN certificate and keys). |
 
@@ -341,8 +342,12 @@ leave both server boxes empty, Coaxial chooses the server for you. It does not d
 
 ## VPN client updates
 
-gluetun is published only as a container image, and its program is one file in that image. So that a new gluetun does
-not need a new Coaxial image, Coaxial fetches that file itself.
+gluetun is published only as a container image, and its program is one file in that image. Coaxial's image holds no
+copy of it: Coaxial fetches that file itself, so a new gluetun never needs a new Coaxial image.
+
+- **The first start downloads it.** Until it is in, the VPN does not start and the web page says "Downloading the VPN
+  program (gluetun). Hold on". It is tried again every 30 seconds until it is in. This happens even before the VPN
+  settings are filled in, because the page lists the VPN services from it.
 
 - **At every start of the container**, before the VPN is started, Coaxial asks gluetun's image what the tag in
   `vpn.gluetun_version` (`latest` unless you set another) is now: at `ghcr.io/qdm12/gluetun` first, and at
@@ -352,28 +357,38 @@ not need a new Coaxial image, Coaxial fetches that file itself.
   is over 6 hours old (10 minutes after a failed one), and then before the VPN is stopped, through the VPN.
 - **The download is checked** against the registry's own SHA-256 checksums, over HTTPS: each manifest against its
   digest, and the layer against the digest and size in the manifest. The file must be a program for this processor and
-  must answer a harmless command before it is used. No signature is checked. This is the same trust you place in
+  must answer a harmless command before it is used, and the OpenVPN it expects must run here (see below). No
+  signature is checked. This is the same trust you place in
   `docker pull`: in the registry and in the publisher's account.
-- **It is kept** in `gluetun/bin` in the mounted folder: the build in use and the one before it. If the registry cannot
-  be reached, a check fails or the new program does not run, Coaxial uses the last good copy, or else the program built
-  into the image. The look-up and download get two minutes at most.
+- **It is kept** in `gluetun/programs` in the mounted folder: the build in use and the one before it. If the registry
+  cannot be reached, a check fails or the new program does not run, Coaxial uses the last good copy. The look-up and
+  download get two minutes at most. (Earlier versions kept copies in `gluetun/bin`; that folder is removed.)
 - **While it runs**, Coaxial asks the registry once an hour whether a newer build is out, and Status says so. It asks
   only once nothing has played or recorded for 5 minutes, and skips it while the VPN is down or servers are being tried. `Check for updates` asks at once. Neither reconnects the VPN.
 - **A newer build installs by itself, but only when nothing is playing.** Once no one has watched or recorded anything
   for 10 minutes, Coaxial restarts the VPN with the new build.
 - **If the VPN does not connect** within 2 minutes on the new build, Coaxial goes back to the build before it and skips
-  the new one (`gluetun/bin/skip.json`), also after a restart, until another is out or you click `Update now`. The
+  the new one (`gluetun/programs/skip.json`), also after a restart, until another is out or you click `Update now`. The
   same goes for a new build taken when the container starts: if the VPN has never connected with it and stays down for
   2 minutes, Coaxial goes back to the build it last connected with.
 - **`Update now`** appears when a newer build is out. It asks you first, because the VPN reconnects and anything
   playing stops. If the newer build cannot be downloaded, nothing is changed and the VPN stays connected. A newer
   build is also taken whenever the container starts again.
-- **To stay on one version**, set `vpn.gluetun_version` to a tag such as `v3.41.3`, or to `builtin`. Coaxial then
-  looks only at that tag, and with `builtin` it fetches nothing.
+- **A newer build that cannot run here is never installed.** It is checked before the VPN is stopped; if it fails, the
+  VPN stays as it is and the log says so. It is not tried again by itself until a newer one is out.
+- **To stay on one version**, set `vpn.gluetun_version` to a tag such as `v3.41.3`. Coaxial then looks only at that tag.
 
-The downloaded program runs with the VPN's privileges, like the one in the image. Every start of the VPN logs which
-program runs and why, on a line containing `VPN program:`. Only gluetun's own program is fetched. The system tools it
-relies on, such as `iptables` and `openvpn`, come from the image and change only when the image is rebuilt.
+The downloaded program runs with the VPN's privileges. Every start of the VPN logs which program runs and why, on a
+line containing `VPN program:`. Only gluetun's own program is fetched. The system tools it relies on (`openvpn`,
+`iptables`, CA certificates) are Alpine's own packages in Coaxial's image, the ones gluetun's image installs, and change
+only when the image is rebuilt. What else gluetun's program expects is read from the description of the image it came
+from, at download, so no gluetun version is assumed:
+
+- **Its default settings** are that image's environment. They are given to the program first, and the settings above
+  go over them.
+- **Its OpenVPN** is found under a name with its version (`openvpn2.7`). Each name it expects leads to the closest
+  OpenVPN installed here: the same major version with the nearest minor one, else the newest. So a gluetun that moves
+  to a newer OpenVPN keeps running on the one this image has.
 
 ## How it behaves
 
@@ -484,7 +499,7 @@ your own compose file.
 
 A version is the time the image was built, in UTC: `vYYYY.MM.DD.HHMM`. It is stamped into the program at build time and
 shown on the web page and in the first line of the log. The workflow in `.github/workflows/docker-build.yml` rebuilds
-the image on the 1st of every month, without a cache, so it takes in the newest Go and gluetun images. It builds for
+the image on the 1st of every month, without a cache, so it takes in the newest Go and Alpine images. It builds for
 amd64 and arm64 and pushes to GitHub's container registry under this repository's name, tagged `latest` and with the
 version. Started by hand, it takes a `tag` to use in place of `latest` and a `fresh` box to build without the cache.
 A push to the repository does not start it.

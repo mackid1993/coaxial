@@ -370,6 +370,26 @@ Dates are November 2026. "Commit" is in this repository unless the entry says ot
   player gets that as sent. On a `ts` provider a player asking for HLS is a provider connection of its own.
 - **Lesson:** rule 19. The entries above describe code that is gone; read them as history.
 
+### 25. A gluetun update died at its start, and a rebuilt image would not have started the VPN (Nov 29)
+
+- **Seen:** an update to a newer gluetun, installed by itself while nothing played, never connected: the VPN was
+  down 2 minutes, then the update was undone and that build left alone (`skip.json`).
+- **Cause:** the image was built on gluetun's own image and downloaded only gluetun's program into it. gluetun
+  runs `openvpn<version> --version` at every start, WireGuard included, and the newer build named `openvpn2.7`,
+  which only its own newer image has (it dropped 2.6). The quick check of a download (`format-servers -help`) does
+  not touch OpenVPN. Worse was waiting: any rebuild of this image would take in gluetun's newer base (2.7, no 2.6)
+  while the copy kept from before named 2.6, the newest build was left alone, and the start loop tried that copy
+  every 30 s for good. The VPN would never have come up.
+- **What was done:** the image holds no gluetun at all (the owner's intent: never redistribute it, download the
+  newest at run time and keep it). It is plain Alpine with the system packages gluetun's image installs. At the
+  first start the program is downloaded, with the page saying so until it is in. What the program expects of its
+  image is read from that image's own description at download and kept with the copy: its environment (gluetun's
+  defaults) and its OpenVPN names, each linked to the closest OpenVPN installed here (`openvpnLinks`). A copy whose
+  OpenVPN does not run is refused before the VPN is stopped for it (`runsHere`), and an update that cannot be had
+  leaves the running VPN alone. Copies are kept in `gluetun/programs`; the old `gluetun/bin` is removed.
+- **Lesson:** a downloaded program depends on more than its own file. Read what it needs from the same source it
+  came from, at the same time, and check it before stopping anything that works.
+
 ## Common threads of buffering
 
 1. **Background traffic during playback.** Account logins every 20 s, then every 10 minutes; a speed

@@ -26,9 +26,10 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 ## gluetun
 
-The container image is built on the stock [gluetun](https://github.com/qdm12/gluetun) image, unchanged. gluetun makes
-the VPN connection and keeps everything else from leaving the container. It is the work of Quentin McGaw and is under
-the MIT license.
+[gluetun](https://github.com/qdm12/gluetun) makes the VPN connection and keeps everything else from leaving the
+container. It is the work of Quentin McGaw and is under the MIT license. No copy of it is in Coaxial's image: Coaxial
+downloads gluetun's program from gluetun's own registry when the container runs (see "VPN client updates" in the
+README).
 
 gluetun's license, word for word:
 
