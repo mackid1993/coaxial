@@ -57,7 +57,7 @@ func vrProxyLauncher(t *testing.T, plan string) (l *launcher, starts func() int)
 		os.Chmod(dir, 0o777)
 	}
 	os.WriteFile(filepath.Join(dir, "vr-proxy"), []byte(plan+"\n"), 0o644)
-	l = &launcher{dir: dir, quit: make(chan int, 4), prog: builtinProgram}
+	l = &launcher{dir: dir, quit: make(chan int, 4)}
 	l.vpn, l.vpnUp, l.vpnKey, l.proxyKey = &child{done: make(chan struct{}), ever: true}, true, "vpn settings\n", "{}"
 	t.Cleanup(func() { l.mu.Lock(); l.vpnUp = false; l.mu.Unlock(); l.stopProxy() })
 	return l, func() int {

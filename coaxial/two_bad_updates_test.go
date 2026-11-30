@@ -22,7 +22,7 @@ func TestTwoBadBuildsByUpdate(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("the canned programs are for amd64")
 	}
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	l.set = &settings{}
 	l.set.parse([]byte(`{"vpn":{"service_provider":"custom","type":"wireguard","gluetun_version":"latest"}}`))
 	bin := binDir(l.dir)

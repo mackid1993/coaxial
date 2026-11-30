@@ -12,7 +12,7 @@ import (
 // refuse new streams for its whole wait, and a dropped channel would not be asked for again, with nothing
 // changed. A tunnel made anew, an interface that is not known and a VPN program started anew are told as before.
 func TestFailedLooksAtTheSameTunnelAreNotAChange(t *testing.T) {
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	c := &child{done: make(chan struct{})}
 	l.vpn, l.proxy = c, &child{done: make(chan struct{})}
 	if !l.sawVPN(c, true, 7) {

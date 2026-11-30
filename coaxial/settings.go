@@ -249,10 +249,11 @@ func (s *settings) updateHours() (int, bool) {
 var versionRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
 
 // gluetunVersion: which gluetun program runs ("gluetun_version" under "vpn"): "latest" (also when not
-// set), a tag of gluetun's image such as "v3.41.3", or "builtin" for the one in this image, never downloaded.
+// set) or a tag of gluetun's image such as "v3.41.3". ("builtin", from builds whose image held a copy of
+// gluetun, reads as "latest": this image holds none.)
 func (s *settings) gluetunVersion() (string, bool) {
 	v := strings.TrimSpace(s.VPN.Vars["gluetun_version"])
-	if v == "" {
+	if v == "" || v == "builtin" {
 		return "latest", true
 	}
 	return v, versionRe.MatchString(v)
@@ -382,7 +383,7 @@ func (s *settings) validate() []fieldError {
 		bad("vpn.update_hours", "update_hours must be a whole number of hours (0 = never)")
 	}
 	if _, ok := s.gluetunVersion(); !ok {
-		bad("vpn.gluetun_version", `gluetun_version must be "latest", "builtin" or a version of gluetun's image such as v3.41.3`)
+		bad("vpn.gluetun_version", `gluetun_version must be "latest" or a version of gluetun's image such as v3.41.3`)
 	}
 	if s.vpnEnv()["VPN_SERVICE_PROVIDER"] == "" {
 		bad("vpn.service_provider", "Pick your VPN service")

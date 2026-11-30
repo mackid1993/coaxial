@@ -243,11 +243,8 @@ func TestChooseProgram(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("the canned image is for amd64")
 	}
-	l := &launcher{dir: t.TempDir(), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir()}
 	bin := binDir(l.dir)
-	if p := l.chooseProgram("builtin"); p.Path != gluetun || p.Source != "builtin" || f.asked["token"] != 0 {
-		t.Fatalf("builtin: %+v, asked %v", p, f.asked)
-	}
 	if p := l.chooseProgram("latest"); p.Source != "downloaded" || p.Digest != f.index {
 		t.Fatalf("the first start: %+v", p)
 	}
@@ -288,7 +285,7 @@ func TestChooseProgram(t *testing.T) {
 		t.Errorf("no registry, the newest copy does not run: %+v", p)
 	}
 	os.RemoveAll(bin)
-	if p := l.chooseProgram("latest"); p.Source != "builtin" || p.Path != gluetun {
+	if p := l.chooseProgram("latest"); p.Path != "" || p.Source != "" { // (none: the VPN waits for one)
 		t.Errorf("no registry, nothing kept: %+v", p)
 	}
 }
@@ -341,7 +338,7 @@ func TestSkippedBuild(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("the canned image is for amd64")
 	}
-	l := &launcher{dir: t.TempDir(), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir()}
 	bin := binDir(l.dir)
 	if p := l.chooseProgram("single"); p.Source != "downloaded" {
 		t.Fatalf("the first build: %+v", p)
@@ -372,7 +369,7 @@ func TestSkippedBuildNotDownloaded(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("the canned image is for amd64")
 	}
-	l := &launcher{dir: t.TempDir(), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir()}
 	bin := binDir(l.dir)
 	os.MkdirAll(bin, 0o755)
 	writeWhole(filepath.Join(bin, "skip.json"), map[string]string{"digest": f.index})
@@ -380,7 +377,7 @@ func TestSkippedBuildNotDownloaded(t *testing.T) {
 	if f.asked["blob"] != 0 || f.asked["manifest"] != 1 {
 		t.Errorf("the skipped build was fetched: asked %v", f.asked)
 	}
-	if p.Source != "builtin" {
-		t.Errorf("with only the skipped build on offer, the built-in one runs: %+v", p)
+	if p.Path != "" {
+		t.Errorf("with only the skipped build on offer, a program was chosen: %+v", p)
 	}
 }

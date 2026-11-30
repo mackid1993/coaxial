@@ -10,13 +10,12 @@ import (
 	"time"
 )
 
-// cvgStandInVPN: the program built into the image is, for this test, one that starts and keeps running. Once
+// cvgStandInVPN: the VPN program is, for this test, one that starts and keeps running. Once
 // the launcher has started it, it is marked up and connected (as the health check would), a moment later.
 func cvgStandInVPN(t *testing.T, l *launcher) {
 	file := filepath.Join(t.TempDir(), "vpn")
 	os.WriteFile(file, []byte("#!/bin/sh\nexec sleep 300\n"), 0o755)
-	old := builtinProgram
-	builtinProgram.Path = file
+	useProgram(t, file)
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -48,7 +47,6 @@ func cvgStandInVPN(t *testing.T, l *launcher) {
 		close(stop)
 		<-done
 		l.stopVPN()
-		builtinProgram = old
 	})
 }
 
@@ -86,24 +84,41 @@ func TestCovGSwitchThatConnects(t *testing.T) {
 	}
 }
 
-// An update that could not be fetched: the VPN is started again and comes back on the build it had. That newer
-// build is not tried again by itself, and the log says the VPN is back up.
+// An update that could not be fetched: the VPN that runs is not stopped for it (it would come back on the build
+// it had, after a cut for nothing). That newer build is not tried again by itself, and the log says so.
 func TestCovGAutoUpdateNotFetched(t *testing.T) {
 	vrSocket(t)
 	b := captureLog(t)
 	l := vrPicker(t, false)
 	cvgStandInVPN(t, l)
+	l.apply()
+	var before *child
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		l.mu.Lock()
+		before = l.vpn
+		up := l.vpnUp
+		l.mu.Unlock()
+		if before != nil && up {
+			break
+		}
+	}
+	if before == nil {
+		t.Fatal("the stand-in VPN did not start")
+	}
 	want := "sha256:" + strings.Repeat("f", 64)
 	l.updDigest = want
 	l.autoUpdate()
 	l.mu.Lock()
-	failed, up, running := l.updFailed, l.vpnUp, l.vpn != nil
+	failed, up, running := l.updFailed, l.vpnUp, l.vpn
 	l.mu.Unlock()
-	if failed != want || !up || !running {
-		t.Errorf("after the update: noted as failed %q (want %s), VPN up %v, running %v", short(failed), short(want), up, running)
+	if failed != want || !up || running != before {
+		t.Errorf("after the update: noted as failed %q (want %s), VPN up %v, the same VPN %v", short(failed), short(want), up, running == before)
 	}
-	if got := linesWith(b.String(), "the update could not be fetched; the VPN is back up on"); len(got) != 1 {
-		t.Errorf("the log says the update could not be fetched %d times, want once:\n%s", len(got), b.String())
+	if got := linesWith(b.String(), "could not be had or does not run here; the VPN was left as it is"); len(got) != 1 {
+		t.Errorf("the log says the update could not be had %d times, want once:\n%s", len(got), b.String())
+	}
+	if got := linesWith(b.String(), "stopping the VPN"); len(got) != 0 {
+		t.Errorf("the VPN was stopped for an update that could not be fetched: %v", got)
 	}
 	if skipped(binDir(l.dir)) != "" {
 		t.Errorf("a build was marked to be left alone: %s", skipped(binDir(l.dir)))
@@ -128,7 +143,7 @@ func TestCovGFetchProgramNotKept(t *testing.T) {
 func TestCovGWatchNotesTheBuildThatConnected(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("c", 64)
 	watch := func(trying bool) *launcher {
-		l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram, pickLoaded: true, pickBusy: trying,
+		l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), pickLoaded: true, pickBusy: trying,
 			vpnUp: true, vpn: &child{ever: true, prog: digest}}
 		os.MkdirAll(binDir(l.dir), 0o755)
 		go l.watchProgram()

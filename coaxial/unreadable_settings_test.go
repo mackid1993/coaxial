@@ -13,7 +13,7 @@ import (
 // saving it replaced the file without a word. The answer now carries the problem; with no file, it does not.
 func TestUnreadableSettingsAreNotAFirstRun(t *testing.T) {
 	dir := t.TempDir()
-	l := &launcher{dir: dir, file: filepath.Join(dir, "settings.json"), quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: dir, file: filepath.Join(dir, "settings.json"), quit: make(chan int, 4)}
 	ask := func() map[string]any {
 		rec := httptest.NewRecorder()
 		l.apiSettings(rec, httptest.NewRequest("GET", "/api/settings", nil))

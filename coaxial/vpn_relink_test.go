@@ -9,7 +9,7 @@ import (
 // takes: the launcher, looking every 10 s, mostly never sees it down. The tunnel's interface is made anew at
 // each connection, so a new interface index tells of the reconnect (and its address, perhaps new) all the same.
 func TestVPNReconnectSeenByItsInterface(t *testing.T) {
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	c := &child{done: make(chan struct{})}
 	l.vpn, l.proxy = c, &child{done: make(chan struct{})}
 	if !l.sawVPN(c, true, 7) || l.vpnUpAt.IsZero() || !c.ever {

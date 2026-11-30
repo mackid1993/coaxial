@@ -1,12 +1,19 @@
-// Keeping the VPN program current. gluetun is published only as a container image, and its program is one
-// file in it (/gluetun-entrypoint). Before the VPN is started, the newest image is looked up at its public
-// registry, the one layer holding that file is downloaded, checked against the registry's checksums and
-// kept in the settings folder. What cannot be fetched or does not check out is never run: the last good
-// copy is, or else the program built into this image.
+// Getting and keeping the VPN program. gluetun is published only as a container image, and its program is one
+// file in it (/gluetun-entrypoint). This image holds no copy of it: the newest is looked up at gluetun's public
+// registry when the container starts (and in the background while nothing plays), the one layer holding the
+// program is downloaded, checked against the registry's checksums and kept in the settings folder. Until a copy
+// is in, the VPN does not start and the page says it is downloading. What cannot be fetched or does not check
+// out is never run: the last good copy is.
 //
-//	<settings folder>/gluetun/bin/<manifest digest>/gluetun-entrypoint   the program
-//	<settings folder>/gluetun/bin/<manifest digest>/info.json            what it is, and its own checksum
-//	<settings folder>/gluetun/bin/current.json                           {"tag","digest","fetched_at","source"}
+// The program expects what gluetun's own image puts around it: default settings (the image's environment) and
+// OpenVPN under names such as openvpn2.7. Both are read from that image's own description when it is downloaded
+// and kept with the copy, so no version of gluetun is assumed here. The OpenVPN names are given the closest
+// OpenVPN installed in this image (openvpnLinks), and a copy whose OpenVPN cannot be run is not used.
+//
+//	<settings folder>/gluetun/programs/<manifest digest>/gluetun-entrypoint   the program
+//	<settings folder>/gluetun/programs/<manifest digest>/info.json            what it is, its checksum and needs
+//	<settings folder>/gluetun/programs/<manifest digest>/path/                its OpenVPN names (links)
+//	<settings folder>/gluetun/programs/current.json                           {"tag","digest","fetched_at","source"}
 package main
 
 import (
@@ -29,6 +36,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -69,14 +77,16 @@ type program struct {
 	Path      string `json:"-"`
 	Tag       string `json:"tag,omitempty"`
 	Version   string `json:"version"`
-	Source    string `json:"source"`     // downloaded, cached or builtin
+	Source    string `json:"source"`     // downloaded or cached
 	Digest    string `json:"digest"`     // the image's manifest digest (sha256:...), "" for the built-in one
 	FetchedAt string `json:"fetched_at"` // when it was downloaded
 	From      string `json:"from,omitempty"`
 	Sum       string `json:"sha256,omitempty"` // of the program file itself
+	// What gluetun's image puts around the program, read from that image's description: its environment
+	// (gluetun's defaults) and the OpenVPN programs it names (openvpn2.5, openvpn2.7, ...).
+	Env     []string `json:"env"`
+	OpenVPN []string `json:"openvpn"`
 }
-
-var builtinProgram = program{Path: gluetun, Version: "built into the image", Source: "builtin"}
 
 var (
 	digestRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -86,6 +96,167 @@ var (
 // elfMachine: the ELF header's class (1 = 32 bit, 2 = 64 bit) and machine number for each Go architecture.
 var elfMachine = map[string][2]uint16{
 	"amd64": {2, 62}, "386": {1, 3}, "arm64": {2, 183}, "arm": {1, 40}, "ppc64le": {2, 21}, "riscv64": {2, 243}, "s390x": {2, 22},
+}
+
+// imageAbout: what an image's description (its config blob) says that matters here.
+type imageAbout struct {
+	Architecture string `json:"architecture"`
+	OS           string `json:"os"`
+	Config       struct {
+		Labels map[string]string `json:"Labels"`
+		Env    []string          `json:"Env"`
+	} `json:"config"`
+	History []struct {
+		CreatedBy string `json:"created_by"`
+	} `json:"history"`
+}
+
+// env: the image's environment, gluetun's defaults (never nil, so a copy that has none is told from an old note).
+func (a imageAbout) env() []string {
+	out := []string{}
+	for _, kv := range a.Config.Env {
+		if k, _, ok := strings.Cut(kv, "="); ok && k != "" {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+var (
+	openvpnNameRe   = regexp.MustCompile(`\bopenvpn([0-9]+\.[0-9]+)\b`)
+	openvpnNumberRe = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
+)
+
+// openvpn: the OpenVPN programs the image names, from the steps it was built with (gluetun installs OpenVPN
+// and renames it, "mv /usr/sbin/openvpn /usr/sbin/openvpn2.7") and its OPENVPN_VERSION default. Whatever
+// numbers they are: nothing here assumes which.
+func (a imageAbout) openvpn() []string {
+	seen := map[string]bool{}
+	for _, h := range a.History {
+		for _, m := range openvpnNameRe.FindAllStringSubmatch(h.CreatedBy, -1) {
+			seen["openvpn"+m[1]] = true
+		}
+	}
+	for _, kv := range a.Config.Env {
+		if v, ok := strings.CutPrefix(kv, "OPENVPN_VERSION="); ok && openvpnNumberRe.MatchString(v) {
+			seen["openvpn"+v] = true
+		}
+	}
+	out := []string{}
+	for n := range seen {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// openvpnDir: where this image's OpenVPN programs are (a variable for the tests).
+var openvpnDir = "/usr/sbin"
+
+// openvpnVersion: the version an OpenVPN program says it is ("2.6.14"), from the first line of --version,
+// which it ends with 1 on some versions (as gluetun allows).
+func openvpnVersion(file string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, file, "--version").Output()
+	if err != nil && (ctx.Err() != nil || !strings.Contains(err.Error(), "exit status 1")) {
+		return "", err
+	}
+	words := strings.Fields(strings.SplitN(string(out), "\n", 2)[0])
+	if len(words) < 2 || words[0] != "OpenVPN" {
+		return "", errors.New("it does not say it is OpenVPN")
+	}
+	return words[1], nil
+}
+
+// versionParts: "2.6.14" as numbers (what is not a number counts as 0).
+func versionParts(v string) (major, minor int) {
+	parts := strings.SplitN(v, ".", 3)
+	major, _ = strconv.Atoi(parts[0])
+	if len(parts) > 1 {
+		minor, _ = strconv.Atoi(parts[1])
+	}
+	return
+}
+
+// closestOpenVPN: of the OpenVPN programs here (file -> version), the one for an OpenVPN version a gluetun
+// names: the same major version with the nearest minor one (the newer of two as near), else the newest of all.
+// Loose on purpose: a gluetun that moves to a newer OpenVPN keeps running on the one this image has.
+func closestOpenVPN(want string, have map[string]string) string {
+	wm, wn := versionParts(want)
+	files := make([]string, 0, len(have))
+	for f := range have {
+		files = append(files, f)
+	}
+	sort.Strings(files)
+	better := func(a, b string) bool { // a is the better pick than b
+		am, an := versionParts(have[a])
+		bm, bn := versionParts(have[b])
+		if (am == wm) != (bm == wm) {
+			return am == wm
+		}
+		if am == wm {
+			if da, db := abs(an-wn), abs(bn-wn); da != db {
+				return da < db
+			}
+		}
+		return am > bm || am == bm && an > bn
+	}
+	best := ""
+	for _, f := range files {
+		if best == "" || better(f, best) {
+			best = f
+		}
+	}
+	return best
+}
+
+func abs(n int) int { return max(n, -n) }
+
+// openvpnLinks: a folder holding, under each OpenVPN name the copy expects, a link to the closest OpenVPN
+// installed here, put first on gluetun's PATH. "" when the copy names none. An error when one of them would
+// not run: such a copy is not used, so the VPN that runs is never stopped for it.
+func openvpnLinks(p program) (string, error) {
+	if len(p.OpenVPN) == 0 || p.Path == "" {
+		return "", nil
+	}
+	have := map[string]string{}
+	all, _ := filepath.Glob(filepath.Join(openvpnDir, "openvpn*"))
+	for _, f := range all {
+		if v, err := openvpnVersion(f); err == nil {
+			have[f] = v
+		}
+	}
+	if len(have) == 0 {
+		return "", errors.New("no OpenVPN program is installed in this image")
+	}
+	dir := filepath.Join(filepath.Dir(p.Path), "path")
+	os.RemoveAll(dir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	for _, name := range p.OpenVPN {
+		if strings.ContainsAny(name, "/\x00") || !strings.HasPrefix(name, "openvpn") {
+			continue
+		}
+		link := filepath.Join(dir, name)
+		if err := os.Symlink(closestOpenVPN(strings.TrimPrefix(name, "openvpn"), have), link); err != nil {
+			return "", err
+		}
+		if _, err := openvpnVersion(link); err != nil {
+			return "", fmt.Errorf("%s does not run: %s", name, plain(err))
+		}
+	}
+	return dir, nil
+}
+
+// runsHere: a copy may be used: it answers a harmless command, and the OpenVPN it names runs here.
+func runsHere(p program) error {
+	if err := tryProgram(p.Path); err != nil {
+		return err
+	}
+	_, err := openvpnLinks(p)
+	return err
 }
 
 // tryProgram: the cheapest thing gluetun's program can be asked that proves it runs here: the help of its
@@ -436,8 +607,13 @@ func (c countWriter) Write(p []byte) (int, error) {
 	return c.w.Write(p)
 }
 
-// binDir: where the downloaded programs are kept.
-func binDir(dir string) string { return filepath.Join(dir, "gluetun", "bin") }
+// binDir: where the downloaded programs are kept. (Builds before this one kept them in gluetun/bin, next to a
+// program built into the image, and noted builds there that failed only for want of that image's OpenVPN: that
+// folder is not read, and is removed by oldBinGone.)
+func binDir(dir string) string { return filepath.Join(dir, "gluetun", "programs") }
+
+// oldBinGone removes the folder earlier builds kept their copies in.
+func oldBinGone(dir string) { os.RemoveAll(filepath.Join(dir, "gluetun", "bin")) }
 
 func writeWhole(file string, v any) error {
 	data, _ := json.MarshalIndent(v, "", "  ")
@@ -572,13 +748,7 @@ func fetchProgram(ctx context.Context, client *http.Client, reg registry, tag, a
 	if err != nil {
 		return none, f, err
 	}
-	var about struct {
-		Architecture string `json:"architecture"`
-		OS           string `json:"os"`
-		Config       struct {
-			Labels map[string]string `json:"Labels"`
-		} `json:"config"`
-	}
+	var about imageAbout
 	json.Unmarshal(raw, &about)
 	if about.OS != "linux" || about.Architecture != arch {
 		return none, f, fmt.Errorf("the image is for %s/%s, not linux/%s", about.OS, about.Architecture, arch)
@@ -610,7 +780,7 @@ func fetchProgram(ctx context.Context, client *http.Client, reg registry, tag, a
 		version += " (" + rev[:min(len(rev), 7)] + ")"
 	}
 	p := program{Tag: tag, Version: version, Source: "downloaded", Digest: digest, From: reg.name, Sum: sum,
-		FetchedAt: time.Now().UTC().Format(time.RFC3339)}
+		FetchedAt: time.Now().UTC().Format(time.RFC3339), Env: about.env(), OpenVPN: about.openvpn()}
 	dir := filepath.Join(bin, strings.TrimPrefix(digest, "sha256:"))
 	p.Path = filepath.Join(dir, programName)
 	if err = os.MkdirAll(dir, 0o755); err == nil {
@@ -632,22 +802,20 @@ func noteCurrent(bin string, p program) {
 }
 
 // chooseProgram picks the VPN program for a start of the VPN and logs one line saying which and why:
-// the fresh or cached copy of what the registry has now; else the most recently used copy; else the one
-// built into the image. A downloaded copy is run only after it answered a harmless command. (l.work held)
+// the fresh or cached copy of what the registry has now; else the most recently used copy. A copy is run only
+// after it answered a harmless command and its OpenVPN runs (runsHere). None at all (nothing could be
+// downloaded yet): Path is "", and the VPN waits for one (startVPN). (l.work held)
 func (l *launcher) chooseProgram(tag string) program {
 	pick := func(p program, why string) program {
 		l.mu.Lock()
 		l.prog = p
 		l.mu.Unlock()
-		what := "the one built into the image"
-		if p.Source != "builtin" {
-			what = fmt.Sprintf("gluetun %s, %s (%s, fetched %s)", p.Version, p.Source, short(p.Digest), p.FetchedAt)
+		if p.Path == "" {
+			warn("VPN program: none yet: %s", why)
+		} else {
+			say("VPN program: gluetun %s, %s (%s, fetched %s): %s", p.Version, p.Source, short(p.Digest), p.FetchedAt, why)
 		}
-		say("VPN program: %s: %s", what, why)
 		return p
-	}
-	if tag == "builtin" {
-		return pick(builtinProgram, `gluetun_version is "builtin"`)
 	}
 	bin, arch := binDir(l.dir), runtime.GOARCH
 	skip := skipped(bin)
@@ -656,7 +824,7 @@ func (l *launcher) chooseProgram(tag string) program {
 			warn("VPN program: the copy %s is left alone: the VPN did not connect with it after an update", short(p.Digest))
 			return false
 		}
-		if err := tryProgram(p.Path); err != nil {
+		if err := runsHere(p); err != nil {
 			warn("VPN program: the copy %s does not run here and is not used: %s", short(p.Digest), plain(err))
 			return false
 		}
@@ -674,7 +842,7 @@ func (l *launcher) chooseProgram(tag string) program {
 			return pick(p, fmt.Sprintf("the registry was asked %d minutes ago (it is asked again after %d hours)", int(age.Minutes()), int(recheckAfter.Hours())))
 		}
 		why = "the copy checked earlier is no longer usable"
-	case lastTag == tag && !lastOK && age < retryAfter:
+	case lastTag == tag && !lastOK && age < retryAfter && len(keptPrograms(bin)) > 0: // (with none kept: at once)
 		why = fmt.Sprintf("the last look-up failed %d minutes ago (tried again after %d)", int(age.Minutes()), int(retryAfter.Minutes()))
 	}
 	if why == "" || lastOK {
@@ -702,7 +870,7 @@ func (l *launcher) chooseProgram(tag string) program {
 			return pick(p, why)
 		}
 	}
-	return pick(builtinProgram, why+" and no usable copy is cached")
+	return pick(program{}, why+" and no usable copy is kept")
 }
 
 // askRegistries asks the registries what the tag is now and returns its program (cached, or downloaded and
@@ -825,21 +993,20 @@ func (l *launcher) restartIf(why string, onlyNewer bool, mayStop func() bool) bo
 	s := l.set
 	l.mu.Unlock()
 	if s != nil {
-		if tag, _ := s.gluetunVersion(); tag != "builtin" {
-			l.work.Lock() // (not while a start is choosing one)
-			got, found := l.askRegistries(tag, func(p program) bool { return tryProgram(p.Path) == nil })
-			if got.Path != "" { // (as a start does: the newest, the one the VPN last connected with, and no third)
-				tidy(binDir(l.dir), got.Digest)
-			}
-			l.mu.Lock()
-			same := got.Path == "" || got.Digest == l.prog.Digest
-			l.mu.Unlock()
-			l.work.Unlock()
-			say("VPN program: asked before the VPN is stopped: %s", found)
-			if onlyNewer && same {
-				say("VPN program: no newer build could be had; the VPN is left as it is")
-				return false
-			}
+		tag, _ := s.gluetunVersion()
+		l.work.Lock() // (not while a start is choosing one)
+		got, found := l.askRegistries(tag, func(p program) bool { return runsHere(p) == nil })
+		if got.Path != "" { // (as a start does: the newest, the one the VPN last connected with, and no third)
+			tidy(binDir(l.dir), got.Digest)
+		}
+		l.mu.Lock()
+		same := got.Path == "" || got.Digest == l.prog.Digest
+		l.mu.Unlock()
+		l.work.Unlock()
+		say("VPN program: asked before the VPN is stopped: %s", found)
+		if onlyNewer && same {
+			say("VPN program: no newer build could be had; the VPN is left as it is")
+			return false
 		}
 	}
 	return l.applyIf(true, mayStop)
@@ -874,10 +1041,10 @@ func (l *launcher) askBeforeStop(tag string) {
 	up, last, lastTag, lastOK := l.vpnUp, l.progAsked, l.progTag, l.progOK
 	l.mu.Unlock()
 	age := time.Since(last)
-	if !up || tag == "builtin" || lastTag == tag && (lastOK && age < recheckAfter || !lastOK && age < retryAfter) {
+	if !up || lastTag == tag && (lastOK && age < recheckAfter || !lastOK && age < retryAfter) {
 		return
 	}
-	got, found := l.askRegistries(tag, func(p program) bool { return tryProgram(p.Path) == nil })
+	got, found := l.askRegistries(tag, func(p program) bool { return runsHere(p) == nil })
 	if got.Path != "" {
 		tidy(binDir(l.dir), got.Digest)
 	}
@@ -891,8 +1058,18 @@ func (l *launcher) autoUpdate() {
 	want, had := l.updDigest, l.prog.Digest
 	l.mu.Unlock()
 	say("VPN program: a newer gluetun (%s) is out and nothing has played for %d minutes; updating now", short(want), idleMinutes)
-	if !l.restartIf("(update)", false, quietNow) {
-		say("VPN program: something started playing while the update was fetched; it is installed once nothing plays")
+	asked := false // (whether it got as far as asking what plays: the newer build was had and runs here)
+	if !l.restartIf("(update)", true, func() bool { asked = true; return quietNow() }) {
+		if asked {
+			say("VPN program: something started playing while the update was fetched; it is installed once nothing plays")
+			return
+		}
+		// Not had, or it does not run here (runsHere): the VPN was never stopped for it, and it is not tried
+		// again by itself until a newer one is out.
+		l.mu.Lock()
+		l.updFailed = want
+		l.mu.Unlock()
+		warn("VPN program: the newer gluetun (%s) could not be had or does not run here; the VPN was left as it is on %s", short(want), short(had))
 		return
 	}
 	up := false
@@ -960,12 +1137,6 @@ func (l *launcher) checkProgram(who string) map[string]any {
 	tag := "latest"
 	if s != nil {
 		tag, _ = s.gluetunVersion()
-	}
-	if tag == "builtin" {
-		l.mu.Lock()
-		l.updDigest, l.updErr, l.updAt = "", "", time.Now()
-		l.mu.Unlock()
-		return l.programUpdate()
 	}
 	began := time.Now()
 	d, from, err := newest(tag)

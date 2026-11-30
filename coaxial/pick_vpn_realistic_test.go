@@ -66,7 +66,7 @@ func vrPings(t *testing.T, answer func(ip string, round, ping int) (ms float64, 
 
 // vrPicker: a launcher with the three New York servers of fakeServers on offer, NY#2 in use when inUse.
 func vrPicker(t *testing.T, inUse bool) *launcher {
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram, pickLoaded: true}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), pickLoaded: true}
 	fakeServers(t, l)
 	if inUse {
 		l.pick = picked{Key: pickKey(l.set.vpnEnv()), Env: "SERVER_NAMES=NY#2", Name: "NY#2"}

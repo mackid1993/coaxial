@@ -34,7 +34,7 @@ func TestSaveWithAChosenServerSaysWhatRestarts(t *testing.T) {
 	defer srv.Close()
 
 	old := pageSaved(goodSettings()) // (a city is picked, no server is named)
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram, set: old, uiPort: 8195, pickLoaded: true}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), set: old, uiPort: 8195, pickLoaded: true}
 	l.file = filepath.Join(l.dir, "settings.json")
 	l.pick = picked{Key: pickKey(old.vpnEnv()), Env: "SERVER_NAMES=NY#1", Name: "NY#1"}
 	if l.pick.Key == "" {

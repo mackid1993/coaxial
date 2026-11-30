@@ -26,6 +26,11 @@ version="$(docker run --rm --entrypoint /usr/local/bin/coaxial "$IMAGE" version)
 echo "version: ${version:-none}"
 case "$version" in v20*) ;; *) echo "FAIL  the program in the image does not say its version"; fail=1 ;; esac
 
+# The image holds no copy of gluetun (it is downloaded at run time), and has the system programs gluetun's program
+# uses: OpenVPN (every gluetun names one, even for WireGuard) and iptables.
+docker run --rm --entrypoint /bin/sh "$IMAGE" -c 'test ! -e /gluetun-entrypoint && openvpn --version | head -1 | grep -q "^OpenVPN " && which iptables iptables-legacy >/dev/null' \
+  || { echo "FAIL  the image holds gluetun, or lacks OpenVPN or iptables"; fail=1; }
+
 docker run -d --name "$NET-provider" --network "$NET" --ip 198.18.210.10 \
   -v "$HERE/smoke.py:/smoke.py:ro" python:3-alpine python3 -I /smoke.py serve >/dev/null || exit 1
 

@@ -282,7 +282,7 @@ func TestCovGProbeRoundFirewallClosed(t *testing.T) {
 
 // A move does not start while another runs, nor when the settings no longer leave the server to Coaxial.
 func TestCovGSwitchNotStarted(t *testing.T) {
-	l := &launcher{dir: t.TempDir(), pickLoaded: true, quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir(), pickLoaded: true, quit: make(chan int, 4)}
 	fakeServers(t, l)
 	l.better, l.pickBusy = &probeResult{Name: "NY#1", env: "SERVER_NAMES=NY#1"}, true
 	l.switchServer(true)

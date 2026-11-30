@@ -71,7 +71,7 @@ func vrUpdater(t *testing.T) (l *launcher, f *fakeRegistry, vpn *child, old, new
 	oldRegs, oldTry, oldWait := registries, tryProgram, updateWait
 	t.Cleanup(func() { registries, tryProgram, updateWait = oldRegs, oldTry, oldWait })
 	registries, tryProgram = []registry{f.reg()}, func(string) error { return nil }
-	l = &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l = &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	l.set = &settings{}
 	l.set.parse([]byte(`{"vpn":{"service_provider":"custom","type":"wireguard","gluetun_version":"latest"}}`))
 	bin := binDir(l.dir)

@@ -14,7 +14,7 @@ func TestLockedProviderGetsAServerNamed(t *testing.T) {
 	defer func() { switchWait = old }()
 	fakePings(t, map[string]float64{"192.0.2.1": 6, "192.0.2.2": 5, "192.0.2.3": 7}, nil)
 	playingSocket(t) // (the proxy part answers: nothing plays)
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram, pickLoaded: true}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), pickLoaded: true}
 	fakeServers(t, l)
 	l.set.parse([]byte(`{"providers":[{"name":"One","advanced":{"locked_to_address":true}}],` +
 		`"vpn":{"service_provider":"fakevpn","type":"wireguard","server_cities":"New York","gluetun_version":"builtin"}}`))

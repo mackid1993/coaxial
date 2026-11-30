@@ -13,7 +13,7 @@ import (
 // launcher that runs old.
 func put(t *testing.T, old *settings, change func(m map[string]any)) (*launcher, int, map[string]any) {
 	t.Helper()
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram, set: old, uiPort: 8195}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), set: old, uiPort: 8195}
 	l.file = filepath.Join(l.dir, "settings.json")
 	_, l.vpnKey, _ = l.gluetunEnv(old)
 	l.proxyKey = string(old.forProxy())

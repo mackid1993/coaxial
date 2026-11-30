@@ -340,7 +340,7 @@ func cvgRegistries(t *testing.T, try func(string) error, regs ...registry) {
 
 func cvgRuns(string) error { return nil }
 
-// A downloaded program that does not run here is thrown away, said so, and the built-in one runs.
+// A downloaded program that does not run here is thrown away and said so; with nothing else kept, none is chosen.
 func TestCovGChooseProgramThatDoesNotRun(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("the canned image is for amd64")
@@ -348,28 +348,28 @@ func TestCovGChooseProgramThatDoesNotRun(t *testing.T) {
 	f := newFakeRegistry(t)
 	cvgRegistries(t, func(string) error { return errors.New("cvg cannot run") }, f.reg())
 	b := captureLog(t)
-	l := &launcher{dir: t.TempDir(), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir()}
 	p := l.chooseProgram("single")
-	if p.Source != "builtin" || p.Path != gluetun || len(keptPrograms(binDir(l.dir))) != 0 || l.progOK {
+	if p.Path != "" || len(keptPrograms(binDir(l.dir))) != 0 || l.progOK {
 		t.Errorf("chosen %+v, %d copies kept, look-up noted as good %v", p, len(keptPrograms(binDir(l.dir))), l.progOK)
 	}
 	if got := linesWith(b.String(), "does not run here and is not used: cvg cannot run"); len(got) != 1 {
 		t.Errorf("the log says so %d times, want once", len(got))
 	}
-	if got := linesWith(b.String(), "the one built into the image", "its program does not run here"); len(got) != 1 {
+	if got := linesWith(b.String(), "VPN program: none yet", "its program does not run here"); len(got) != 1 {
 		t.Errorf("the line of what was chosen does not give the reason:\n%s", b.String())
 	}
 }
 
 // The copy checked a moment ago has lost its program: the registry is asked again and it is downloaded anew.
-// With the registry out of reach and only a damaged copy kept, the built-in one runs and the log names the copy.
+// With the registry out of reach and only a damaged copy kept, none is chosen and the log names the copy.
 func TestCovGChooseProgramCopyGone(t *testing.T) {
 	if runtime.GOARCH != "amd64" {
 		t.Skip("the canned image is for amd64")
 	}
 	f := newFakeRegistry(t)
 	cvgRegistries(t, cvgRuns, f.reg())
-	l := &launcher{dir: t.TempDir(), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir()}
 	first := l.chooseProgram("single")
 	if first.Source != "downloaded" {
 		t.Fatalf("the first start: %+v", first)
@@ -386,7 +386,7 @@ func TestCovGChooseProgramCopyGone(t *testing.T) {
 	b := captureLog(t)
 	l.progAsked = time.Time{}
 	p = l.chooseProgram("single")
-	if p.Source != "builtin" {
+	if p.Path != "" {
 		t.Errorf("no registry and a damaged copy: %+v", p)
 	}
 	if got := linesWith(b.String(), "the cached copy "+short(first.Digest)+" is not used: its info.json is damaged"); len(got) != 1 {
@@ -410,9 +410,9 @@ func TestCovGNewestAndCheck(t *testing.T) {
 	cvgErr(t, "no registry has the tag", err, "fake/r/g: ")
 	cvgErr(t, "no registry has the tag", err, "answered 404")
 
-	// the page's check: an error is shown and logged; with "builtin" nothing is asked and nothing is newer
+	// the page's check: an error is shown and logged; a "builtin" left in the settings asks for "latest"
 	b := captureLog(t)
-	l := &launcher{dir: t.TempDir(), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir()}
 	registries = []registry{dead}
 	out := l.checkProgram("cvg")
 	if out["error"] == "" || out["available"] != false || out["checked_at"] == "" {
@@ -424,10 +424,10 @@ func TestCovGNewestAndCheck(t *testing.T) {
 	registries = []registry{f.reg()}
 	f.set("")
 	fakeServers(t, l) // (gluetun_version is "builtin")
-	l.updDigest, l.updErr = f.index, "an older error"
+	l.updErr = "an older error"
 	out = l.checkProgram("cvg")
-	if out["available"] != false || out["newest"] != "" || out["error"] != "" || out["checked_at"] == "" || f.asked["token"] != 0 {
-		t.Errorf("a check with the built-in program: %v, asked %v", out, f.asked)
+	if out["available"] != true || out["newest"] != short(f.index) || out["error"] != "" || out["checked_at"] == "" || f.asked["token"] == 0 {
+		t.Errorf("a check with \"builtin\" in the settings: %v, asked %v", out, f.asked)
 	}
 }
 
@@ -436,7 +436,7 @@ func TestCovGNewestAndCheck(t *testing.T) {
 func TestCovGProgramButtons(t *testing.T) {
 	f := newFakeRegistry(t)
 	cvgRegistries(t, cvgRuns, f.reg())
-	l := &launcher{dir: t.TempDir(), prog: builtinProgram, quit: make(chan int, 4), pickLoaded: true}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), pickLoaded: true}
 	rec := httptest.NewRecorder()
 	l.apiProgramCheck(rec, httptest.NewRequest("GET", "/api/program/check", nil))
 	if rec.Code != 405 || cvgAnswer(t, rec)["ok"] != false {
@@ -462,7 +462,7 @@ func TestCovGProgramButtons(t *testing.T) {
 		t.Errorf("check now: %d %s", rec.Code, rec.Body.String())
 	}
 
-	// update now with the built-in program: the VPN is started again and the answer says what runs
+	// update now: a build left alone is tried again, the VPN is started again and the answer says what runs
 	fakeServers(t, l)
 	bin := binDir(l.dir)
 	os.MkdirAll(bin, 0o755)
@@ -470,7 +470,7 @@ func TestCovGProgramButtons(t *testing.T) {
 	rec = httptest.NewRecorder()
 	l.apiProgramUpdate(rec, httptest.NewRequest("POST", "/api/program/update", nil))
 	a = cvgAnswer(t, rec)
-	if prog, _ := a["program"].(map[string]any); rec.Code != 200 || a["ok"] != true || prog["source"] != "builtin" || a["update"] == nil {
+	if prog, _ := a["program"].(map[string]any); rec.Code != 200 || a["ok"] != true || prog["digest"] != short(f.index) || a["update"] == nil {
 		t.Errorf("update now: %d %s", rec.Code, rec.Body.String())
 	}
 	if skipped(bin) != "" {

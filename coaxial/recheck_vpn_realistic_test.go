@@ -111,7 +111,7 @@ func rcUndoer(t *testing.T) (l *launcher, f *fakeRegistry, vpn *child, good, bad
 	oldRegs, oldTry, oldWait := registries, tryProgram, updateWait
 	t.Cleanup(func() { registries, tryProgram, updateWait = oldRegs, oldTry, oldWait })
 	registries, tryProgram = []registry{f.reg()}, func(string) error { return nil }
-	l = &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l = &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	l.set = &settings{}
 	l.set.parse([]byte(`{"vpn":{"service_provider":"custom","type":"wireguard","gluetun_version":"latest"}}`))
 	bin := binDir(l.dir)
@@ -129,7 +129,7 @@ func rcUndoer(t *testing.T) (l *launcher, f *fakeRegistry, vpn *child, good, bad
 	l.mu.Lock()
 	l.vpnUp, vpn.ever = false, false
 	l.mu.Unlock()
-	t.Cleanup(func() { l.mu.Lock(); l.prog = builtinProgram; l.mu.Unlock() }) // (a watch loop left running has nothing to undo)
+	t.Cleanup(func() { l.mu.Lock(); l.prog = program{}; l.mu.Unlock() }) // (a watch loop left running has nothing to undo)
 	return l, f, vpn, good, bad
 }
 

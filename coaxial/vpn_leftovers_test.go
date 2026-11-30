@@ -32,12 +32,10 @@ func TestVPNLeavesNothingBehind(t *testing.T) {
 		t.Skip("cannot stand in for the container's first process here")
 	}
 	dir := t.TempDir()
-	old := builtinProgram
-	builtinProgram.Path = os.Args[0]
-	defer func() { builtinProgram = old }()
-	l := &launcher{dir: dir, quit: make(chan int, 4), prog: builtinProgram}
+	useProgram(t, os.Args[0])
+	l := &launcher{dir: dir, quit: make(chan int, 4)}
 	l.work.Lock()
-	l.startVPN([]string{"COAXIAL_FAKE_VPN=" + dir}, nil, "builtin")
+	l.startVPN([]string{"COAXIAL_FAKE_VPN=" + dir}, nil, "latest")
 	l.work.Unlock()
 	l.mu.Lock()
 	c := l.vpn

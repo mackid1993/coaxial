@@ -28,7 +28,7 @@ func cvlAsk(h http.HandlerFunc, method, target, body string) (int, map[string]an
 
 // cvlSaver: a launcher that runs old (as the settings tests' put), with its VPN running.
 func cvlSaver(t *testing.T, old *settings) *launcher {
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram, set: old, uiPort: 8195}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), set: old, uiPort: 8195}
 	l.file = filepath.Join(l.dir, "settings.json")
 	_, l.vpnKey, _ = l.gluetunEnv(old)
 	l.proxyKey = string(old.forProxy())
@@ -247,7 +247,7 @@ func TestCovLSettingsAPI(t *testing.T) {
 // The status the page shows: with the proxy part answering, the VPN's place and what plays come from it; with
 // none running, the providers are listed as set up, none of them up.
 func TestCovLStatus(t *testing.T) {
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram, set: goodSettings(), pickLoaded: true}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), set: goodSettings(), pickLoaded: true}
 	l.problem = "a made-up problem"
 	code, got, _ := cvlAsk(l.apiStatus, "GET", "/api/status", "")
 	list, _ := got["providers"].([]any)
@@ -280,7 +280,7 @@ func TestCovLStatus(t *testing.T) {
 // The VPN choices the page offers are read from gluetun's own server lists in the settings folder.
 func TestCovLServerListsFromDisk(t *testing.T) {
 	cvlKeepOptions(t)
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	cvlServerFiles(t, filepath.Join(l.dir, "gluetun", "servers"))
 	code, got, _ := cvlAsk(l.apiOptions, "GET", "/api/vpn/options", "")
 	if code != 200 || jsonText(got["providers"]) != `["fakevpn","othervpn","custom"]` {
@@ -348,7 +348,7 @@ if [ "$2" = "-format" ] && [ "$3" = "json" ] && [ "$4" = "-fake-vpn" ]; then
   exit 0
 fi
 exit 3`)
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: program{Path: prog, Source: "builtin"}}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: program{Path: prog, Source: "cached"}}
 	o := l.optionsNow()
 	if !reflect.DeepEqual(o.Providers, []string{"broken", "fake vpn", "custom"}) {
 		t.Fatalf("the services offered: %v", o.Providers)
@@ -421,7 +421,7 @@ func (c *cvlControl) asked() []string {
 // Asking gluetun's control page: only while the VPN runs and only with the key of this start; an answer that
 // is not 200 and no answer at all are errors.
 func TestCovLAskGluetun(t *testing.T) {
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	want := func(what, has string) {
 		t.Helper()
 		if out, err := l.askGluetun("GET", "/v1/updater/status", ""); err == nil || out != "" || !strings.Contains(err.Error(), has) {
@@ -455,7 +455,7 @@ func TestCovLAskGluetun(t *testing.T) {
 // is done, the lists are read again and their time is given.
 func TestCovLRefreshServerList(t *testing.T) {
 	cvlKeepOptions(t)
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	code, got, rec := cvlAsk(l.apiRefresh, "GET", "/api/vpn/refresh", "")
 	if code != 405 || got["ok"] != false || got["message"] != "Use POST" || rec.Header().Get("Allow") != "POST" {
 		t.Errorf("GET answered %d %v, Allow %q; want 405", code, got, rec.Header().Get("Allow"))
@@ -499,7 +499,7 @@ func TestCovLRefreshServerList(t *testing.T) {
 // A refresh gluetun does not finish, or cannot do, is answered with the reason.
 func TestCovLRefreshServerListFails(t *testing.T) {
 	c := cvlControlPage(t)
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	l.vpn, l.ctlKey = &child{done: make(chan struct{})}, "made-up-key"
 	post := func(r *http.Request) map[string]any {
 		rec := httptest.NewRecorder()

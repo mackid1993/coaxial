@@ -276,8 +276,10 @@ func TestCovLRunLauncherUntilToldToStop(t *testing.T) {
 	if code != 503 || body != "the VPN is not up\n" {
 		t.Errorf("/healthz answered %d %q, want 503 and that the VPN is not up", code, body)
 	}
-	if code, body, _ := cvlGet(base + "/api/status"); code != 200 || !strings.Contains(body, "The VPN is not started: the VPN settings have a problem (vpn.") {
-		t.Errorf("/api/status answered %d %s, want the reason the VPN is not started", code, body)
+	// (no gluetun can be downloaded in a test: the page gives both reasons, the one to put right first)
+	if code, body, _ := cvlGet(base + "/api/status"); code != 200 || !strings.Contains(body, "The VPN is not started: the VPN settings have a problem (vpn.") ||
+		!strings.Contains(body, "). "+downloadingNote) {
+		t.Errorf("/api/status answered %d %s, want the reason the VPN is not started, then that its program is downloading", code, body)
 	}
 	time.Sleep(300 * time.Millisecond) // (the launcher is waiting for its signal by now)
 	stopped := -1
@@ -306,12 +308,10 @@ func TestCovLRunLauncherUntilToldToStop(t *testing.T) {
 // program that ends after the VPN had come up ends the launcher with 1, so the container starts again whole.
 func TestCovLVPNProgramEndsAfterItConnected(t *testing.T) {
 	log := captureLog(t)
-	old := builtinProgram
-	builtinProgram.Path = cvlScript(t, "exec sleep 30")
-	defer func() { builtinProgram = old }()
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	useProgram(t, cvlScript(t, "exec sleep 30"))
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	l.work.Lock()
-	l.startVPN([]string{"HTTP_CONTROL_SERVER_ADDRESS=127.0.0.1:9"}, []string{"SOME_NAME"}, "builtin")
+	l.startVPN([]string{"HTTP_CONTROL_SERVER_ADDRESS=127.0.0.1:9"}, []string{"SOME_NAME"}, "latest")
 	l.work.Unlock()
 	l.mu.Lock()
 	c, key, env := l.vpn, l.ctlKey, l.vpnEnv
@@ -422,7 +422,7 @@ func TestCovLProxyPartCannotStart(t *testing.T) {
 	os.Chmod(filepath.Dir(self), 0o700) // only root may enter
 	t.Cleanup(func() { os.Chmod(filepath.Dir(self), st.Mode().Perm()) })
 	log := captureLog(t)
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	l.vpn, l.vpnUp, l.proxyKey = &child{done: make(chan struct{}), ever: true}, true, "{}"
 	l.work.Lock()
 	l.startProxy()
@@ -459,7 +459,7 @@ func TestCovLWatchTellsProxyPartTheVPNCameUp(t *testing.T) {
 	}
 	asked := cvlSocket(t, func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
 	log := captureLog(t)
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: program{Path: yes, Source: "builtin"}}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: program{Path: yes, Source: "cached"}}
 	l.vpn, l.proxy = &child{done: make(chan struct{})}, &child{done: make(chan struct{})}
 	t.Cleanup(func() { l.mu.Lock(); l.vpn, l.proxy = nil, nil; l.mu.Unlock() }) // (the loop then idles)
 	go l.watchVPN()
@@ -519,12 +519,10 @@ func TestCovLHealthcheck(t *testing.T) {
 // A VPN program stopped on purpose is no trouble: no note for the page, and the launcher goes on.
 func TestCovLVPNProgramStoppedOnPurpose(t *testing.T) {
 	log := captureLog(t)
-	old := builtinProgram
-	builtinProgram.Path = cvlScript(t, "exec sleep 30")
-	defer func() { builtinProgram = old }()
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram}
+	useProgram(t, cvlScript(t, "exec sleep 30"))
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
 	l.work.Lock()
-	l.startVPN(nil, nil, "builtin")
+	l.startVPN(nil, nil, "latest")
 	l.work.Unlock()
 	l.mu.Lock()
 	c, key := l.vpn, l.ctlKey
@@ -569,9 +567,7 @@ func TestCovLRunLauncherEndsWithTheVPNProgram(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, "vr-proxy"), []byte("run\n"), 0o644)
 	}
 	log := captureLog(t)
-	old := builtinProgram
-	builtinProgram.Path = cvlScript(t, "if [ \"$1\" = \"healthcheck\" ]; then exit 0; fi\nsleep 4\nexit 1")
-	defer func() { builtinProgram = old }()
+	useProgram(t, cvlScript(t, "if [ \"$1\" = \"healthcheck\" ]; then exit 0; fi\nsleep 4\nexit 1"))
 	n := freePort(t)
 	os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"ui":{"port":`+strconv.Itoa(n)+`},"vpn":{"service_provider":"fakevpn","type":"wireguard",
 		"wireguard_private_key":"KEY","wireguard_addresses":"10.64.0.2/32","gluetun_version":"builtin"}}`), 0o600)

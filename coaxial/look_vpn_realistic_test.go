@@ -42,7 +42,7 @@ func vrHealth(t *testing.T, plan ...string) (l *launcher, looks func() int) {
 	}
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "plan"), []byte(strings.Join(plan, "\n")+"\n"), 0o644)
-	l = &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: program{Path: self, Source: "builtin"}}
+	l = &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: program{Path: self, Source: "cached"}}
 	l.vpn, l.vpnEnv = &child{done: make(chan struct{})}, []string{"COAXIAL_VR_HEALTH=" + dir}
 	go l.watchVPN()
 	t.Cleanup(func() { l.mu.Lock(); l.vpn = nil; l.mu.Unlock() }) // (the loop then idles)
@@ -185,7 +185,7 @@ func TestVRChosenServerDroppedOnlyAfterTwoMinutesDown(t *testing.T) {
 	if testing.Short() {
 		t.Skip("about 2 min 45 s")
 	}
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram, pickLoaded: true}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), pickLoaded: true}
 	fakeServers(t, l)
 	key := pickKey(l.set.vpnEnv())
 	l.pick = picked{Key: key, Env: "SERVER_NAMES=NY#2", Name: "NY#2"}
@@ -222,7 +222,7 @@ func TestVRChosenServerKeptWhileVideoStillFlows(t *testing.T) {
 		t.Skip("about 3 min")
 	}
 	playingSocket(t)
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram, pickLoaded: true}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), pickLoaded: true}
 	fakeServers(t, l)
 	key := pickKey(l.set.vpnEnv())
 	l.pick = picked{Key: key, Env: "SERVER_NAMES=NY#2", Name: "NY#2"}

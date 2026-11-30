@@ -100,7 +100,7 @@ jobs:
             STAMP=${{ needs.prepare.outputs.version }}
           platforms: ${{ matrix.platform }}
           pull: true
-          # The monthly build starts from nothing, so it always takes in the newest Go, Alpine and gluetun.
+          # The monthly build starts from nothing, so it always takes in the newest Go and Alpine.
           # A build started by hand reuses GitHub's cache unless "fresh" is ticked.
           no-cache: ${{ github.event_name == 'schedule' || inputs.fresh == true }}
           cache-from: type=gha,scope=coaxial-${{ matrix.arch }}
@@ -119,6 +119,12 @@ jobs:
       # the image is never given its tag.
       - name: Smoke test the built image
         run: sh .github/smoke/smoke.sh "${{ needs.prepare.outputs.image }}@${{ steps.build.outputs.digest }}"
+
+      # The image holds no gluetun: it is downloaded when the container runs. Today's gluetun is pulled here and
+      # compared with the image (its Alpine packages and programs), then Coaxial in the image downloads it and
+      # starts it. A gluetun that needs something this image lacks stops the build, naming what to add.
+      - name: Check that today's gluetun has what it needs in the built image
+        run: sh .github/smoke/gluetun-deps.sh "${{ needs.prepare.outputs.image }}@${{ steps.build.outputs.digest }}"
 
       - name: Export digest
         run: |

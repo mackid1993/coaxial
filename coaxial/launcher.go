@@ -32,8 +32,9 @@ import (
 )
 
 const (
-	gluetun      = "/gluetun-entrypoint" // the VPN image's own program (its ENTRYPOINT)
-	insideSocket = "@coaxial-proxy"      // where the launcher asks the proxy part what is playing (never on the network)
+	insideSocket = "@coaxial-proxy" // where the launcher asks the proxy part what is playing (never on the network)
+	// downloadingNote: what the page says while no copy of the VPN program is in yet (see ensureProgram).
+	downloadingNote = "Downloading the VPN program (gluetun). Hold on: the VPN starts as soon as it is in."
 )
 
 //go:embed ui
@@ -138,7 +139,7 @@ func configDir() string {
 }
 
 func runLauncher() int {
-	l := &launcher{dir: configDir(), quit: make(chan int, 4), prog: builtinProgram}
+	l := &launcher{dir: configDir(), quit: make(chan int, 4)}
 	l.file = filepath.Join(l.dir, "settings.json")
 	say("Coaxial %s", version)
 	os.MkdirAll(l.dir, 0o755)
@@ -176,7 +177,11 @@ func runLauncher() int {
 		return 1
 	}
 	say("WEB INTERFACE: open http://<this machine's address>:%d in a web browser", l.uiPort)
-	go l.apply()
+	oldBinGone(l.dir)
+	go func() {
+		l.ensureProgram()
+		l.apply()
+	}()
 	go l.watchVPN()
 	go l.watchProgram()
 	sig := make(chan os.Signal, 1)
@@ -193,7 +198,8 @@ func runLauncher() int {
 	return code
 }
 
-// gluetunEnv: gluetun's environment: the image's own defaults, this program's, then the settings.
+// gluetunEnv: gluetun's environment: this container's own, this program's, then the settings. (gluetun's defaults
+// come from the image its copy was downloaded from: programEnv, at the start.)
 func (l *launcher) gluetunEnv(s *settings) (env []string, key string, names []string) {
 	set := map[string]string{
 		"HTTP_CONTROL_SERVER_ADDRESS": "127.0.0.1:8000", // gluetun's own control page stays inside the container
@@ -293,9 +299,87 @@ func (l *launcher) applyIf(again bool, mayStop func() bool) bool {
 	return true
 }
 
+// ensureProgram: at the container's start a copy of the VPN program is fetched if none is kept, whatever the
+// settings say (the page lists the VPN services from it), and tried again every 30 s until one is in. Meanwhile
+// the page says it is downloading. A copy that is kept is used as it is: the registry is asked once, at this
+// start, as before, and a newer build is installed by the usual rules.
+func (l *launcher) ensureProgram() {
+	for {
+		l.mu.Lock()
+		tag := "latest"
+		if l.set != nil {
+			tag, _ = l.set.gluetunVersion()
+		}
+		l.mu.Unlock()
+		l.work.Lock()
+		os.MkdirAll(filepath.Join(l.dir, "gluetun"), 0o755)
+		p := programFor(l, tag)
+		l.work.Unlock()
+		l.mu.Lock()
+		if p.Path == "" {
+			l.vpnNote = downloadingNote
+		} else if l.vpnNote == downloadingNote {
+			l.vpnNote = ""
+		}
+		l.mu.Unlock()
+		if p.Path != "" {
+			return
+		}
+		time.Sleep(retryEvery)
+	}
+}
+
+// programFor: chooseProgram (a variable for the tests, which start a stand-in instead).
+var programFor = (*launcher).chooseProgram
+
+// retryEvery: how soon a VPN that could not start (or a program not yet downloaded) is tried again.
+var retryEvery = 30 * time.Second
+
+// programEnv: gluetun's environment: the defaults of the image its copy came from (that image's own
+// environment), then env over them (this container's, Coaxial's and the settings'), with the copy's OpenVPN
+// links first on PATH.
+func programEnv(defaults, env []string, links string) []string {
+	at := map[string]int{}
+	var out []string
+	put := func(kv string) {
+		k, _, _ := strings.Cut(kv, "=")
+		if i, ok := at[k]; ok {
+			out[i] = kv
+		} else {
+			at[k] = len(out)
+			out = append(out, kv)
+		}
+	}
+	for _, kv := range defaults {
+		put(kv)
+	}
+	for _, kv := range env {
+		put(kv)
+	}
+	if links != "" {
+		path := "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+		if i, ok := at["PATH"]; ok {
+			path = strings.TrimPrefix(out[i], "PATH=")
+		}
+		put("PATH=" + links + ":" + path)
+	}
+	return out
+}
+
 func (l *launcher) startVPN(env, names []string, tag string) {
 	os.MkdirAll(filepath.Join(l.dir, "gluetun"), 0o755)
-	prog := l.chooseProgram(tag)
+	prog := programFor(l, tag)
+	if prog.Path == "" { // nothing could be downloaded yet: the page says so, and it is tried again
+		l.mu.Lock()
+		l.vpnNote = downloadingNote
+		l.mu.Unlock()
+		time.AfterFunc(retryEvery, l.apply)
+		return
+	}
+	links, err := openvpnLinks(prog)
+	if err != nil { // (checked when it was chosen: only if this image's OpenVPN went away since)
+		warn("VPN program: the OpenVPN that gluetun %s names does not run here: %s", short(prog.Digest), plain(err))
+	}
 	// gluetun's control page listens inside the container only and wants a key for every request. A new key
 	// is made up at each start and known only here (it is how "refresh the server list now" is asked for).
 	ctlKey := ""
@@ -319,6 +403,7 @@ func (l *launcher) startVPN(env, names []string, tag string) {
 			env = append(kept, "HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE="+string(role))
 		}
 	}
+	env = programEnv(prog.Env, env, links)
 	cmd := exec.Command(prog.Path)
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, os.Stdout, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // (what it starts stays in its session: see endSession)
@@ -356,7 +441,7 @@ func (l *launcher) startVPN(env, names []string, tag string) {
 			// It never connected in this run (most often a setting gluetun refused). The web interface stays up
 			// so the setting can be put right; nothing else runs. Tried again in 30 s, or when settings are saved.
 			warn("the VPN program stopped before it connected (%v); check the VPN settings. Trying again in 30 s", err)
-			time.AfterFunc(30*time.Second, l.apply)
+			time.AfterFunc(retryEvery, l.apply)
 		}
 	}()
 }
@@ -865,10 +950,14 @@ func (l *launcher) apiStatus(w http.ResponseWriter, r *http.Request) {
 	l.mu.Lock()
 	s, up, note, running, problem, prog, started := l.set, l.vpnUp, l.vpnNote, l.proxy != nil, l.problem, l.prog, l.vpn != nil
 	l.mu.Unlock()
-	if note == "" && !up && !started && s != nil {
+	if (note == "" || note == downloadingNote) && !up && !started && s != nil {
 		for _, e := range s.validate() {
 			if strings.HasPrefix(e.Field, "vpn.") { // (apply does not start the VPN with these)
-				note = "The VPN is not started: the VPN settings have a problem (" + e.Field + ": " + e.Message + ")"
+				why := "The VPN is not started: the VPN settings have a problem (" + e.Field + ": " + e.Message + ")"
+				if note != "" { // (both: what to put right first, then that the program is still coming)
+					why += ". " + note
+				}
+				note = why
 				break
 			}
 		}
@@ -1038,8 +1127,11 @@ func (l *launcher) options(dir, key string) *vpnOptions {
 	l.mu.Lock()
 	prog := l.prog.Path
 	l.mu.Unlock()
+	if key == "built in" && prog != "" { // (the program's own lists: read again once a copy is downloaded)
+		key += " " + prog
+	}
 	if optionsKept == nil || optionsKey != key {
-		optionsKept, optionsKey = readOptions(dir, key != "built in", prog), key
+		optionsKept, optionsKey = readOptions(dir, !strings.HasPrefix(key, "built in"), prog), key
 	}
 	o := *optionsKept
 	l.mu.Lock()

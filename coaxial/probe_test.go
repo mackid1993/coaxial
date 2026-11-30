@@ -121,7 +121,7 @@ func TestSwitchThatFailsGoesBack(t *testing.T) {
 	switchWait = 2 * time.Second
 	defer func() { switchWait = old }()
 	fakePings(t, map[string]float64{"192.0.2.1": 6, "192.0.2.2": 5, "192.0.2.3": 7}, nil)
-	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), prog: builtinProgram, pickLoaded: true}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), pickLoaded: true}
 	fakeServers(t, l)
 	l.probeRound(true)
 	l.switchServer(true)
