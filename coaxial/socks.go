@@ -175,7 +175,8 @@ func socksInside(w http.ResponseWriter, r *http.Request) {
 		data, _ := json.Marshal(map[string]any{"playing": socksPlaying(), "video_s": socksIdle()})
 		answer(w, 200, "application/json", string(data))
 	case "/status":
-		st := statusData() // the exit address and the ping only: where connections go is never shown on the page
+		st := statusData()      // the exit address and the ping only: where connections go is never shown on the page
+		st["playing"] = []any{} // (nothing is listed in this mode)
 		data, _ := json.Marshal(st)
 		answer(w, 200, "application/json", string(data))
 	case "/vpn-changed", "/log-level":
