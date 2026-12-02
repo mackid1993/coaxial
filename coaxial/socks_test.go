@@ -122,7 +122,7 @@ func TestSocksConnectCarriesBytesBothWays(t *testing.T) {
 	}
 }
 
-func TestSocksOpenConnectionIsShownAndTrafficCountsAsPlaying(t *testing.T) {
+func TestSocksTrafficCountsAsPlayingAndNoDestinationReachesThePage(t *testing.T) {
 	proxy, echo := socksTestServer(t), socksEcho(t)
 	code, c := socksAsk(t, proxy, []byte{2, 0}, 1, 1, net.ParseIP("127.0.0.1").To4(), echo.Port)
 	if code != socksOK {
@@ -130,35 +130,23 @@ func TestSocksOpenConnectionIsShownAndTrafficCountsAsPlaying(t *testing.T) {
 	}
 	c.Write([]byte("ping"))
 	io.ReadFull(c, make([]byte, 4))
-	to := "127.0.0.1:" + strconv.Itoa(echo.Port)
-	var row map[string]any
-	for end := time.Now().Add(2 * time.Second); row == nil && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		for _, r := range socksRows() {
-			if m := r.(map[string]any); m["channel_name"] == to {
-				row = m
-			}
-		}
-	}
-	if row == nil || row["device"] != "127.0.0.1" || row["connections"] != 1 || row["format"] != "SOCKS5" {
-		t.Fatalf("status row for the open connection: %v", row)
-	}
 	if idle := socksIdle(); idle < 0 || idle > 5 {
 		t.Fatalf("seconds since traffic: %v", idle)
 	}
-	if len(socksPlaying()) == 0 {
-		t.Fatal("traffic a moment ago must count as playing")
+	var p []any
+	for end := time.Now().Add(2 * time.Second); len(p) == 0 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		p = socksPlaying()
 	}
-	c.Close()
-	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		gone := true
-		for _, r := range socksRows() {
-			gone = gone && r.(map[string]any)["channel_name"] != to
-		}
-		if gone {
-			return
-		}
+	if len(p) == 0 || p[0].(map[string]any)["device"] != "127.0.0.1" {
+		t.Fatalf("traffic a moment ago must count as playing, by device: %v", p)
 	}
-	t.Fatal("a closed connection stayed on the status page")
+	w := httptest.NewRecorder()
+	socksInside(w, httptest.NewRequest("GET", "/status", nil))
+	var st struct{ Playing []any }
+	if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil || len(st.Playing) != 0 ||
+		strings.Contains(w.Body.String(), strconv.Itoa(echo.Port)) {
+		t.Fatalf("the page must get no connection list and no destination: %s", w.Body.String())
+	}
 }
 
 func TestSocksPlayingIsRecentTrafficOnly(t *testing.T) {
@@ -348,5 +336,77 @@ func TestRunSocksPortTaken(t *testing.T) {
 	t.Setenv("COAXIAL_SOCKS_PORT", strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
 	if code := runSocks(strings.NewReader(""), make(chan struct{})); code != 1 {
 		t.Fatalf("a port in use: ended with %d, want 1", code)
+	}
+}
+
+// An app whose proxy is set as http:// (or https://, or SOCKS4) instead of socks5:// is told why: an HTTP request
+// gets a 400 naming socks5://, and the log says it at the normal level once a minute per device, not per request.
+func TestSocksWrongProtocolIsExplained(t *testing.T) {
+	log := captureLog(t)
+	proxy := socksTestServer(t)
+	socksWarnMu.Lock()
+	socksWarned = map[string]*struct {
+		at      time.Time
+		refused int
+	}{}
+	socksWarnMu.Unlock()
+	ask := func(req string) string {
+		c, err := net.Dial("tcp", proxy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		c.Write([]byte(req))
+		got, _ := io.ReadAll(c)
+		return string(got)
+	}
+	for _, req := range []string{"GET http://example.com/live.ts HTTP/1.1\r\nHost: example.com\r\n\r\n",
+		"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n", "GET http://example.com/ HTTP/1.1\r\n\r\n"} {
+		got := ask(req)
+		if !strings.HasPrefix(got, "HTTP/1.1 400 ") || !strings.Contains(got, "socks5://<this machine's address>:") || !strings.Contains(got, "not http://") {
+			t.Fatalf("an HTTP request was answered %q", got)
+		}
+	}
+	wait := func(n int, parts ...string) []string {
+		var lines []string
+		for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if lines = linesWith(log.String(), parts...); len(lines) >= n {
+				break
+			}
+		}
+		return lines
+	}
+	if lines := wait(1, "WRN", "sent an HTTP proxy request to the SOCKS5 port", "not http://"); len(lines) != 1 {
+		t.Fatalf("three HTTP requests in a minute must give one warning, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	socksWarnMu.Lock()
+	socksWarned["127.0.0.1"].at = time.Now().Add(-2 * socksWarnEvery)
+	socksWarnMu.Unlock()
+	ask("GET / HTTP/1.1\r\n\r\n")
+	if lines := wait(1, "WRN", "(3 requests refused in the last minute)"); len(lines) != 1 {
+		t.Fatalf("the next warning must count the requests refused since the last one:\n%s", log.String())
+	}
+	socksWarnMu.Lock()
+	socksWarned = map[string]*struct {
+		at      time.Time
+		refused int
+	}{}
+	socksWarnMu.Unlock()
+	if got := ask("\x16\x03\x01\x00\x05hello"); got != "" {
+		t.Fatalf("a TLS hello got %q, want the connection closed", got)
+	}
+	if lines := wait(1, "WRN", "sent an HTTPS proxy request", "not https://"); len(lines) != 1 {
+		t.Fatalf("an https:// proxy setting must be named in the log:\n%s", log.String())
+	}
+	socksWarnMu.Lock()
+	socksWarned = map[string]*struct {
+		at      time.Time
+		refused int
+	}{}
+	socksWarnMu.Unlock()
+	ask("\x04\x01\x00\x50\x7f\x00\x00\x01\x00")
+	if lines := wait(1, "WRN", "sent SOCKS4", "not socks4://"); len(lines) != 1 {
+		t.Fatalf("a SOCKS4 client must be named in the log:\n%s", log.String())
 	}
 }

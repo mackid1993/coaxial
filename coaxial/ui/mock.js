@@ -136,9 +136,7 @@
     }
     if (socks) {
       providers = [];
-      playing = state === 'empty' || !vpnUp ? [] : [
-        { device: '192.168.1.40', channel_id: '', channel_name: 'cdn.example.com:443', provider: '3 connections', connections: 3, format: 'SOCKS5', seconds: Math.floor(812 + t), mb_sent: Math.round((640 + 0.6 * t) * 10) / 10 },
-        { device: '192.168.1.40', channel_id: '', channel_name: '203.0.113.9:8080', provider: '1 connection', connections: 1, format: 'SOCKS5', seconds: Math.floor(95 + t), mb_sent: Math.round((48 + 0.4 * t) * 10) / 10 }];
+      playing = [];
     }
     return {
       mode: socks ? 'socks5' : undefined, socks_port: socks || undefined,

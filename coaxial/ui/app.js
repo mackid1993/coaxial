@@ -335,11 +335,8 @@
     var devices = {};
     playing.forEach(function (p) { devices[p.device] = 1; });
     var nDev = Object.keys(devices).length;
-    var conns = 0;
-    playing.forEach(function (p) { conns += Number(p.connections) || 0; });
     setText($('#status-summary'), finding ? 'Moving to a better server. Streams are on hold for a moment.' : !vpn.up ? 'The tunnel is down.'
-      : socks ? (!playing.length ? 'The tunnel is up. SOCKS5 proxy on port ' + socks + ', no connections open.'
-        : 'SOCKS5 proxy on port ' + socks + ': ' + plural(conns, 'connection') + ' open from ' + plural(nDev, 'device') + '.')
+      : socks ? 'The tunnel is up. SOCKS5 proxy on port ' + socks + '.'
       : !provs.length ? 'The tunnel is up. Add a provider to start watching.'
       : !playing.length ? 'The tunnel is up and nothing is playing.'
       : plural(playing.length, 'stream') + ' playing on ' + plural(nDev, 'device') + '.');
@@ -377,14 +374,9 @@
       setText($('.pn-text', el), p.names ? p.names + ' channel names' + (p.names_at ? ', fetched ' + when(p.names_at) : '') : 'Channel names not fetched yet');
     });
 
-    // Playing (in SOCKS5 mode: the open connections, one row per device and destination)
-    setText($('#playing-title'), socks ? 'Connections right now' : 'Playing right now');
-    setText($('#th-channel'), socks ? 'Destination' : 'Channel');
-    setText($('#th-provider'), socks ? 'Open' : 'Provider');
-    setText($('#th-time'), socks ? 'Open for' : 'Watching for');
-    setText($('#playing-empty-title'), socks ? 'No connections open' : 'Nothing is playing');
-    setText($('#playing-empty-text'), socks ? 'The line is quiet. A connection shows up here the moment an app uses the proxy.'
-      : 'The line is quiet. A stream shows up here the moment a device tunes in.');
+    // Playing (left out in SOCKS5 mode: a plain proxy through the VPN, nothing to list)
+    $('#playing-head').hidden = !!socks;
+    $('#playing-card').hidden = !!socks;
     $('#playing-skel').hidden = true;
     $('#playing-table').hidden = !playing.length;
     $('#playing-empty').hidden = !!playing.length;
@@ -1210,8 +1202,8 @@
 
     add(root, [
       S.socks ? section('SOCKS5 proxy', 'Coaxial runs as a SOCKS5 proxy (COAXIAL_MODE=socks5): no IPTV providers and no player login.',
-        h('div', { class: 'note', html: icon('info') }, h('span', null, 'Point your app at this machine\'s address, port ', h('code', { text: String(S.socks) }),
-          ', no username or password. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. The port is COAXIAL_SOCKS_PORT, and Docker must publish it too.')))
+        h('div', { class: 'note', html: icon('info') }, h('span', null, 'Set your app\'s proxy to ', h('code', { text: 'socks5://' + location.hostname + ':' + S.socks }),
+          ', with no username or password. It must start with socks5:// (or socks5h://). A proxy set as http:// or https:// does not work: every request is refused, and the log says so. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. The port is COAXIAL_SOCKS_PORT, and Docker must publish it too.')))
         : section('Providers', 'Your IPTV services. Each one gets its own local port, and Coaxial opens one connection per channel no matter how many devices watch.',
         m.providers.map(providerCard), addBtn),
 

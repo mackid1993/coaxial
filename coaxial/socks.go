@@ -20,7 +20,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,7 +66,7 @@ func socksFromEnv() int {
 // service and control page live there) and not to an unspecified address.
 var socksAllowed = func(ip net.IP) bool { return !ip.IsLoopback() && !ip.IsUnspecified() }
 
-// socksConn: one client connection, as the status page shows it.
+// socksConn: one client connection (its destination is for the log at the everything level only).
 type socksConn struct {
 	who, to string
 	came    float64
@@ -111,43 +110,6 @@ func socksPlaying() []any {
 		}
 	}
 	return out
-}
-
-// socksRows: the open connections for the status page, one row per device and destination.
-func socksRows() []any {
-	type group struct {
-		who, to string
-		n       int
-		first   float64
-		moved   int64
-	}
-	socksMu.Lock()
-	groups := map[string]*group{}
-	for c := range socksOpen {
-		k := c.who + "|" + c.to
-		g := groups[k]
-		if g == nil {
-			g = &group{who: c.who, to: c.to, first: c.came}
-			groups[k] = g
-		}
-		g.n++
-		g.moved += c.moved.Load()
-		if c.came < g.first {
-			g.first = c.came
-		}
-	}
-	socksMu.Unlock()
-	now, rows := mono(), []any{}
-	for _, g := range groups {
-		rows = append(rows, map[string]any{"device": g.who, "channel_id": "", "channel_name": g.to,
-			"provider": plural(g.n, "1 connection", strconv.Itoa(g.n)+" connections"), "connections": g.n, "format": "SOCKS5",
-			"seconds": int64(now - g.first), "mb_sent": mb(g.moved)})
-	}
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i].(map[string]any), rows[j].(map[string]any)
-		return a["device"].(string)+a["channel_name"].(string) < b["device"].(string)+b["channel_name"].(string)
-	})
-	return rows
 }
 
 // runSocks is the SOCKS part: listens on the port in COAXIAL_SOCKS_PORT and on the launcher's inside socket, until
@@ -213,8 +175,7 @@ func socksInside(w http.ResponseWriter, r *http.Request) {
 		data, _ := json.Marshal(map[string]any{"playing": socksPlaying(), "video_s": socksIdle()})
 		answer(w, 200, "application/json", string(data))
 	case "/status":
-		st := statusData() // (no providers here: the exit address and the ping)
-		st["playing"] = socksRows()
+		st := statusData() // the exit address and the ping only: where connections go is never shown on the page
 		data, _ := json.Marshal(st)
 		answer(w, 200, "application/json", string(data))
 	case "/vpn-changed", "/log-level":
@@ -246,6 +207,11 @@ func socksServe(c net.Conn) {
 	}
 	c.SetDeadline(time.Now().Add(socksHelloWait))
 	target, err := socksHello(c)
+	var wrong notSocks5
+	if errors.As(err, &wrong) {
+		socksWrongKind(c, who, wrong.first)
+		return
+	}
 	if err != nil {
 		lg.Debug().Str("device", who).Msgf("SOCKS5: a request from %s was refused: %s", who, err)
 		return
@@ -321,7 +287,7 @@ func socksHello(c net.Conn) (string, error) {
 		return "", err
 	}
 	if head[0] != 5 {
-		return "", fmt.Errorf("not SOCKS version 5 (%d)", head[0])
+		return "", notSocks5{head[0]}
 	}
 	methods := make([]byte, head[1])
 	if _, err := io.ReadFull(c, methods); err != nil {
@@ -380,6 +346,71 @@ func socksHello(c net.Conn) (string, error) {
 		return "", errors.New("an empty or broken name")
 	}
 	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(p[:])))), nil
+}
+
+// notSocks5: a client that does not speak SOCKS5 at all; first is its first byte.
+type notSocks5 struct{ first byte }
+
+func (e notSocks5) Error() string { return fmt.Sprintf("not SOCKS version 5 (%d)", e.first) }
+
+// socksWarned: when each device was last told in the log that it speaks the wrong protocol to this port, and how
+// many of its requests were refused since (an app set to http:// asks dozens of times a minute).
+var (
+	socksWarnMu sync.Mutex
+	socksWarned = map[string]*struct {
+		at      time.Time
+		refused int
+	}{}
+)
+
+// socksWarnEvery: how often the log repeats it for one device.
+const socksWarnEvery = time.Minute
+
+// socksWrongKind: a client that sent something other than SOCKS5 to the SOCKS5 port, most often an app whose proxy
+// was set as http:// instead of socks5://. An HTTP request is answered with an HTTP 400 that says what to set, so
+// the app shows the reason instead of a connection that just closes; the log says it at the normal level, once a
+// minute per device, with how many requests were refused meanwhile.
+func socksWrongKind(c net.Conn, who string, first byte) {
+	_, port, _ := net.SplitHostPort(c.LocalAddr().String())
+	want := "socks5://<this machine's address>:" + port
+	kind, as := "something that is not SOCKS5", "socks5://"
+	switch {
+	case first == 4:
+		kind, as = "SOCKS4", "socks4://"
+	case first == 0x16:
+		kind, as = "an HTTPS proxy request", "https://"
+	case first >= 'A' && first <= 'Z':
+		kind, as = "an HTTP proxy request", "http://"
+		text := "Coaxial: this port is a SOCKS5 proxy, not an HTTP proxy. Set the app's proxy to " + want +
+			" (socks5:// or socks5h://, not http://).\n"
+		fmt.Fprintf(c, "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(text), text)
+	}
+	socksWarnMu.Lock()
+	w := socksWarned[who]
+	if w == nil {
+		w = &struct {
+			at      time.Time
+			refused int
+		}{}
+		socksWarned[who] = w
+	}
+	w.refused++
+	due, n := time.Since(w.at) >= socksWarnEvery, w.refused
+	if due {
+		w.at, w.refused = time.Now(), 0
+	}
+	socksWarnMu.Unlock()
+	if !due {
+		return
+	}
+	msg := fmt.Sprintf("SOCKS5: %s sent %s to the SOCKS5 port and was refused: set that app's proxy to %s, not %s", who, kind, want, as)
+	if as == "socks5://" {
+		msg = fmt.Sprintf("SOCKS5: %s sent %s to the SOCKS5 port and was refused: set that app's proxy to %s", who, kind, want)
+	}
+	if n > 1 {
+		msg += fmt.Sprintf(" (%d requests refused in the last minute)", n)
+	}
+	lg.Warn().Str("device", who).Msg(msg)
 }
 
 // socksReply sends a reply with the address the proxy connected from (none: all zeros).

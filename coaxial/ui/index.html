@@ -114,16 +114,16 @@
         <a class="btn" href="#/settings">Open settings</a>
       </div>
 
-      <div class="sec-head"><h2 id="playing-title">Playing right now</h2><span class="count" id="playing-count" hidden></span></div>
-      <div class="card table-card">
+      <div class="sec-head" id="playing-head"><h2>Playing right now</h2><span class="count" id="playing-count" hidden></span></div>
+      <div class="card table-card" id="playing-card">
         <table class="playing" id="playing-table" hidden>
           <thead>
             <tr>
               <th scope="col" class="c-device">Device</th>
-              <th scope="col" class="c-channel" id="th-channel">Channel</th>
-              <th scope="col" class="c-provider" id="th-provider">Provider</th>
+              <th scope="col" class="c-channel">Channel</th>
+              <th scope="col" class="c-provider">Provider</th>
               <th scope="col" class="c-format">Format</th>
-              <th scope="col" class="c-time r" id="th-time">Watching for</th>
+              <th scope="col" class="c-time r">Watching for</th>
               <th scope="col" class="c-data r">Data</th>
             </tr>
           </thead>
@@ -143,8 +143,8 @@
             <circle cx="256" cy="256" r="111" fill="none" stroke="currentColor" stroke-opacity=".6" stroke-width="10.5" stroke-dasharray="10.66 8.72" stroke-linecap="round"/>
             <circle cx="256" cy="256" r="31.5" fill="currentColor"/>
           </svg>
-          <p class="empty-title" id="playing-empty-title">Nothing is playing</p>
-          <p class="empty-text" id="playing-empty-text">The line is quiet. A stream shows up here the moment a device tunes in.</p>
+          <p class="empty-title">Nothing is playing</p>
+          <p class="empty-text">The line is quiet. A stream shows up here the moment a device tunes in.</p>
         </div>
         <div class="table-skel" id="playing-skel" aria-hidden="true"><span></span><span></span><span></span></div>
       </div>
