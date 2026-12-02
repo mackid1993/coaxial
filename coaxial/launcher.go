@@ -65,13 +65,20 @@ func mainCode(mode string) int {
 		code := runProxy(os.Stdin, stop)
 		logFlush()
 		return code
+	case "socks": // the SOCKS5 part, in place of the proxy part in SOCKS5 mode (socks.go)
+		stop, sig := make(chan struct{}), make(chan os.Signal, 1)
+		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+		go func() { <-sig; close(stop) }()
+		code := runSocks(os.Stdin, stop)
+		logFlush()
+		return code
 	case "healthcheck":
 		return healthcheck()
 	case "version":
 		fmt.Println(version)
 		return 0
 	}
-	fmt.Fprintln(os.Stderr, "usage: coaxial [proxy | healthcheck | version]")
+	fmt.Fprintln(os.Stderr, "usage: coaxial [proxy | socks | healthcheck | version]")
 	return 2
 }
 
@@ -142,6 +149,9 @@ func runLauncher() int {
 	l := &launcher{dir: configDir(), quit: make(chan int, 4)}
 	l.file = filepath.Join(l.dir, "settings.json")
 	say("Coaxial %s", version)
+	if socksPort = socksFromEnv(); socksPort != 0 {
+		say("SOCKS5 mode (COAXIAL_MODE): a SOCKS5 proxy on port %d, out through the VPN; no IPTV providers", socksPort)
+	}
 	os.MkdirAll(l.dir, 0o755)
 	s, err := loadSettings(l.file)
 	switch {
@@ -260,7 +270,7 @@ func (l *launcher) applyIf(again bool, mayStop func() bool) bool {
 	key, pkey, pin := "", "", ""
 	if want {
 		env, key, names = l.gluetunEnv(s)
-		pkey, pin = string(s.forProxy()), string(s.proxyInput())
+		pkey, pin = proxyFor(s)
 		if server := l.pickOverride(s); server != "" { // the server chosen by trying them, or the one being tried
 			env = append(env, server)
 			key += "picked " + server + "\n"
@@ -526,10 +536,18 @@ func (l *launcher) startProxy() {
 	if err != nil {
 		self = os.Args[0]
 	}
-	cmd := exec.Command(self, "proxy")
+	part, what := "proxy", "the proxy part"
+	if socksPort != 0 {
+		part, what = "socks", "the SOCKS5 proxy"
+	}
+	cmd := exec.Command(self, part)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = strings.NewReader(input), os.Stdout, os.Stderr
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GOMEMLIMIT=384MiB"} // (no VPN key, no settings: it is handed what it needs)
-	cmd.Env = append(cmd.Env, "COAXIAL_NAMES_FILE="+filepath.Join(l.dir, "names.json"))
+	if socksPort != 0 {
+		cmd.Env = append(cmd.Env, "COAXIAL_SOCKS_PORT="+strconv.Itoa(socksPort))
+	} else {
+		cmd.Env = append(cmd.Env, "COAXIAL_NAMES_FILE="+filepath.Join(l.dir, "names.json"))
+	}
 	l.mu.Lock()
 	if !l.vpnUpAt.IsZero() {
 		cmd.Env = append(cmd.Env, "COAXIAL_VPN_UP_AT="+strconv.FormatInt(l.vpnUpAt.Unix(), 10))
@@ -541,18 +559,20 @@ func (l *launcher) startProxy() {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
 	if os.Getuid() == 0 { // it needs no privileges
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: 65534, Gid: 65534}
-		namesHome(l.dir, 65534, 65534)
-		if f := namesOpen(l.dir); f != nil {
-			cmd.ExtraFiles = []*os.File{f} // (file 3 in the proxy part)
-			cmd.Env = append(cmd.Env, "COAXIAL_NAMES_FD=3")
-			defer f.Close() // (the proxy part holds its own once started)
+		if socksPort == 0 { // (channel names: the proxy part's only)
+			namesHome(l.dir, 65534, 65534)
+			if f := namesOpen(l.dir); f != nil {
+				cmd.ExtraFiles = []*os.File{f} // (file 3 in the proxy part)
+				cmd.Env = append(cmd.Env, "COAXIAL_NAMES_FD=3")
+				defer f.Close() // (the proxy part holds its own once started)
+			}
 		}
 	}
 	c := &child{cmd: cmd, done: make(chan struct{})}
 	endTries() // (a provider's port tried by the page a moment ago)
-	say("starting the proxy part")
+	say("starting %s", what)
 	if err := cmd.Start(); err != nil {
-		warn("the proxy part could not be started: %v", err)
+		warn("%s could not be started: %v", what, err)
 		return
 	}
 	l.mu.Lock()
@@ -568,7 +588,7 @@ func (l *launcher) startProxy() {
 		}
 		l.mu.Unlock()
 		if !onPurpose {
-			warn("the proxy part stopped by itself (%v); starting it again", err)
+			warn("%s stopped by itself (%v); starting it again", what, err)
 			time.AfterFunc(2*time.Second, func() { l.work.Lock(); defer l.work.Unlock(); l.startProxy() })
 		}
 	}()
@@ -881,6 +901,9 @@ func (l *launcher) apiSettings(w http.ResponseWriter, r *http.Request) {
 			m["problem"] = l.problem
 			l.mu.Unlock()
 		}
+		if socksPort != 0 { // (the page leaves out providers and the player login)
+			m["mode"], m["socks_port"] = "socks5", socksPort
+		}
 		writeJSON(w, 200, m)
 	case "PUT":
 		fail := func(status int, errs ...fieldError) {
@@ -908,7 +931,8 @@ func (l *launcher) apiSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		l.mu.Lock()
 		vpnToo := key != l.vpnKey
-		proxyToo := vpnToo || string(s.forProxy()) != l.proxyKey
+		pkey, _ := proxyFor(s)
+		proxyToo := vpnToo || pkey != l.proxyKey
 		l.mu.Unlock()
 		err = s.save(l.file)
 		if err == nil {
@@ -972,6 +996,9 @@ func (l *launcher) apiStatus(w http.ResponseWriter, r *http.Request) {
 		vpn["note"] = note
 	}
 	out := map[string]any{"vpn": vpn, "providers": []any{}, "playing": []any{}, "version": version}
+	if socksPort != 0 {
+		out["mode"], out["socks_port"] = "socks5", socksPort
+	}
 	if problem != "" {
 		out["problem"] = problem
 	}
@@ -992,7 +1019,7 @@ func (l *launcher) apiStatus(w http.ResponseWriter, r *http.Request) {
 		if in.Playing != nil {
 			out["playing"] = in.Playing
 		}
-	} else if s != nil { // the proxy part is not running: the providers as set up, none of them up
+	} else if s != nil && socksPort == 0 { // the proxy part is not running: the providers as set up, none of them up
 		list := []any{}
 		for _, p := range s.Providers {
 			list = append(list, map[string]any{"name": p.Name, "port": p.Port, "up": false, "live_tv": p.LiveTV, "channels_open": 0,

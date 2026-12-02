@@ -311,12 +311,16 @@ func (s *settings) validate() []fieldError {
 	bad := func(field, format string, a ...any) {
 		errs = append(errs, fieldError{field, fmt.Sprintf(format, a...)})
 	}
-	if !easyRe.MatchString(s.Player.User) {
+	// SOCKS5 mode has no player login and no providers (a file written by hand may still hold them: unused).
+	provs := s.Providers
+	if socksPort != 0 {
+		provs = nil
+	} else if !easyRe.MatchString(s.Player.User) {
 		bad("player.user", "The player username must be letters, digits, - or _ only (it is yours to choose)")
 	} else if u := s.Player.User; u == "live" || u == "movie" || u == "series" || u == "timeshift" {
 		bad("player.user", "The player username cannot be live, movie, series or timeshift")
 	}
-	if !easyRe.MatchString(s.Player.Password) {
+	if socksPort == 0 && !easyRe.MatchString(s.Player.Password) {
 		bad("player.password", "The player password must be letters, digits, - or _ only (it is yours to choose)")
 	}
 	ui, uiOK := s.UI.Port.number()
@@ -324,12 +328,14 @@ func (s *settings) validate() []fieldError {
 		bad("ui.port", "port must be a number from 1 to 65535")
 	} else if ownPorts[ui] {
 		bad("ui.port", "port %d is used inside the VPN container itself", ui)
+	} else if socksPort != 0 && ui == socksPort {
+		bad("ui.port", "port %d is the SOCKS5 proxy's (COAXIAL_SOCKS_PORT)", ui)
 	}
 	if !validLogLevel(s.UI.LogLevel) {
 		bad("ui.log_level", "log detail must be detailed, normal or quiet")
 	}
 	used, names := map[int]bool{}, map[string]bool{}
-	for i, p := range s.Providers {
+	for i, p := range provs {
 		at := "providers[" + strconv.Itoa(i) + "]."
 		n, portOK := p.Port.number()
 		switch {
@@ -474,6 +480,9 @@ func (s *settings) validate() []fieldError {
 // limit could not be kept); a file that lacks it still loads, so these are not part of validate.
 func (s *settings) missingConnections() []fieldError {
 	var errs []fieldError
+	if socksPort != 0 {
+		return nil
+	}
 	for i, p := range s.Providers {
 		if p.Connections == "" {
 			errs = append(errs, fieldError{"providers[" + strconv.Itoa(i) + "].connections", "Enter how many connections you bought"})
@@ -603,6 +612,9 @@ func (s *settings) whyNoPassword(old *settings, errs []fieldError) {
 // addressLocked: whether any provider locks its account to one address (locked_to_address): the VPN server
 // is then never changed on Coaxial's own.
 func (s *settings) addressLocked() bool {
+	if socksPort != 0 { // (no providers in SOCKS5 mode)
+		return false
+	}
 	for _, p := range s.Providers {
 		if p.Advanced.Locked {
 			return true
@@ -619,6 +631,16 @@ func (s *settings) forProxy() []byte {
 	c.UI.LogLevel = ""
 	data, _ := json.Marshal(&c)
 	return data
+}
+
+// proxyFor: what the part that serves clients is started with (key: a change of it starts that part again; input:
+// what it is handed). In SOCKS5 mode that part is the SOCKS one, and it is handed the log detail only.
+func proxyFor(s *settings) (key, input string) {
+	if socksPort != 0 {
+		data, _ := json.Marshal(&settings{UI: uiSettings{LogLevel: s.UI.LogLevel}})
+		return "socks " + strconv.Itoa(socksPort), string(data)
+	}
+	return string(s.forProxy()), string(s.proxyInput())
 }
 
 // proxyInput: forProxy with the log detail, as the proxy part is started with it.

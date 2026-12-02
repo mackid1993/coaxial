@@ -187,7 +187,7 @@ func TestCovLMainUnknownArgument(t *testing.T) {
 	w.Close()
 	said, _ := io.ReadAll(r)
 	r.Close()
-	if code != 2 || !strings.Contains(string(said), "usage: coaxial [proxy | healthcheck | version]") {
+	if code != 2 || !strings.Contains(string(said), "usage: coaxial [proxy | socks | healthcheck | version]") {
 		t.Errorf("coaxial nonsense ended with %d and said %q, want 2 and how it is used", code, said)
 	}
 }

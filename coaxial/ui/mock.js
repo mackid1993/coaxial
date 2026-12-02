@@ -4,6 +4,7 @@
    ?mock=1&state=down     one provider down
    ?mock=1&state=vpndown  VPN tunnel down
    ?mock=1&state=firstrun no providers yet (first run)
+   &mode=socks            SOCKS5 mode (COAXIAL_MODE=socks5): no providers, open connections instead of streams
    &refresh=fail          the server list refresh fails with a message
    &servers=none          the server list request fails, so the VPN fields are free text
    Everything lives in memory. Saving works and validates, reloading resets it. */
@@ -12,6 +13,7 @@
   var q = new URLSearchParams(location.search);
   if (!q.has('mock')) return;
   var state = q.get('state') || 'playing';
+  var socks = q.get('mode') === 'socks' ? 1080 : 0;
   var started = Date.now();
 
   var secrets = { player: 'x', wg: 'x', providers: ['x', 'x'] };
@@ -72,15 +74,16 @@
     out.player.password = ''; out.player.password_set = !!secrets.player;
     out.providers.forEach(function (p, i) { p.password = ''; p.password_set = !!secrets.providers[i]; });
     out.vpn.wireguard_private_key = ''; out.vpn.wireguard_private_key_set = !!secrets.wg;
+    if (socks) { out.mode = 'socks5'; out.socks_port = socks; out.providers = []; out.player = { user: '', password: '', password_set: false }; }
     return out;
   }
 
   function putSettings(body) {
     var errors = [], ports = {};
     function bad(field, message) { errors.push({ field: field, message: message }); }
-    var player = body.player || {}, vpn = body.vpn || {}, list = body.providers || [];
-    if (!player.user) bad('player.user', 'Choose a username for your players.');
-    if (!player.password && !secrets.player) bad('player.password', 'Choose a password for your players.');
+    var player = body.player || {}, vpn = body.vpn || {}, list = socks ? [] : body.providers || [];
+    if (!socks && !player.user) bad('player.user', 'Choose a username for your players.');
+    if (!socks && !player.password && !secrets.player) bad('player.password', 'Choose a password for your players.');
     list.forEach(function (p, i) {
       var at = 'providers[' + i + '].';
       if (!p.name) bad(at + 'name', 'Give this provider a name.');
@@ -131,7 +134,14 @@
         });
       });
     }
+    if (socks) {
+      providers = [];
+      playing = state === 'empty' || !vpnUp ? [] : [
+        { device: '192.168.1.40', channel_id: '', channel_name: 'cdn.example.com:443', provider: '3 connections', connections: 3, format: 'SOCKS5', seconds: Math.floor(812 + t), mb_sent: Math.round((640 + 0.6 * t) * 10) / 10 },
+        { device: '192.168.1.40', channel_id: '', channel_name: '203.0.113.9:8080', provider: '1 connection', connections: 1, format: 'SOCKS5', seconds: Math.floor(95 + t), mb_sent: Math.round((48 + 0.4 * t) * 10) / 10 }];
+    }
     return {
+      mode: socks ? 'socks5' : undefined, socks_port: socks || undefined,
       vpn: vpnUp
         ? { up: true, city: 'New York', country: 'US', ip: '203.0.113.31', ping_ms: Math.round(9 + 2 * Math.sin(t / 5) + Math.random() * 2) }
         : { up: false, city: '', country: '', ping_ms: 0 },

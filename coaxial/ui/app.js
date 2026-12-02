@@ -303,6 +303,7 @@
 
   function renderStatus() {
     var d = st.data, vpn = d.vpn || {}, provs = d.providers || [], playing = d.playing || [];
+    var socks = d.mode === 'socks5' ? d.socks_port : 0; // SOCKS5 mode: no providers, the open connections instead of streams
     var place = [vpn.city, vpn.country].filter(Boolean).join(', ');
 
     var finding = !!(vpn.server && vpn.server.switching); // the tunnel comes and goes on purpose: one steady state, not up, down, up
@@ -334,16 +335,21 @@
     var devices = {};
     playing.forEach(function (p) { devices[p.device] = 1; });
     var nDev = Object.keys(devices).length;
+    var conns = 0;
+    playing.forEach(function (p) { conns += Number(p.connections) || 0; });
     setText($('#status-summary'), finding ? 'Moving to a better server. Streams are on hold for a moment.' : !vpn.up ? 'The tunnel is down.'
+      : socks ? (!playing.length ? 'The tunnel is up. SOCKS5 proxy on port ' + socks + ', no connections open.'
+        : 'SOCKS5 proxy on port ' + socks + ': ' + plural(conns, 'connection') + ' open from ' + plural(nDev, 'device') + '.')
       : !provs.length ? 'The tunnel is up. Add a provider to start watching.'
       : !playing.length ? 'The tunnel is up and nothing is playing.'
       : plural(playing.length, 'stream') + ' playing on ' + plural(nDev, 'device') + '.');
 
     if (d.version) { var v = $('#version'); setText(v, /^v/.test(d.version) ? d.version : 'v' + d.version); v.hidden = false; }
 
-    // Providers
-    $('#providers').hidden = !provs.length;
-    $('#providers-empty').hidden = !!provs.length;
+    // Providers (none in SOCKS5 mode: the section is left out)
+    $('#providers-head').hidden = !!socks;
+    $('#providers').hidden = !provs.length || !!socks;
+    $('#providers-empty').hidden = !!provs.length || !!socks;
     reconcile($('#providers'), provs, function (p) { return p.name + '|' + p.port; }, function () {
       var el = h('article', { class: 'card prov' },
         h('div', { class: 'prov-top' }, h('div', { class: 'prov-id' }, h('span', { class: 'tap' }), h('h3', { class: 'prov-name' })), h('span', { class: 'pill' })),
@@ -371,7 +377,14 @@
       setText($('.pn-text', el), p.names ? p.names + ' channel names' + (p.names_at ? ', fetched ' + when(p.names_at) : '') : 'Channel names not fetched yet');
     });
 
-    // Playing
+    // Playing (in SOCKS5 mode: the open connections, one row per device and destination)
+    setText($('#playing-title'), socks ? 'Connections right now' : 'Playing right now');
+    setText($('#th-channel'), socks ? 'Destination' : 'Channel');
+    setText($('#th-provider'), socks ? 'Open' : 'Provider');
+    setText($('#th-time'), socks ? 'Open for' : 'Watching for');
+    setText($('#playing-empty-title'), socks ? 'No connections open' : 'Nothing is playing');
+    setText($('#playing-empty-text'), socks ? 'The line is quiet. A connection shows up here the moment an app uses the proxy.'
+      : 'The line is quiet. A stream shows up here the moment a device tunes in.');
     $('#playing-skel').hidden = true;
     $('#playing-table').hidden = !playing.length;
     $('#playing-empty').hidden = !!playing.length;
@@ -1188,7 +1201,7 @@
       return;
     }
     if (!S.cur) { root.appendChild(h('div', { class: 'set-skel skeleton' })); return; }
-    if (!S.base.providers.length && !S.setup) { root.appendChild(setupPanel()); return; }
+    if (!S.socks && !S.base.providers.length && !S.setup) { root.appendChild(setupPanel()); return; }
 
     var m = S.cur, v = m.vpn, wg = v.type === 'wireguard';
     function placeHint(has) { return has ? 'Pick from the list or type. Leave empty for any.' : 'Comma separated. Leave empty for any.'; }
@@ -1196,7 +1209,10 @@
     addBtn.addEventListener('click', addProvider);
 
     add(root, [
-      section('Providers', 'Your IPTV services. Each one gets its own local port, and Coaxial opens one connection per channel no matter how many devices watch.',
+      S.socks ? section('SOCKS5 proxy', 'Coaxial runs as a SOCKS5 proxy (COAXIAL_MODE=socks5): no IPTV providers and no player login.',
+        h('div', { class: 'note', html: icon('info') }, h('span', null, 'Point your app at this machine\'s address, port ', h('code', { text: String(S.socks) }),
+          ', no username or password. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. The port is COAXIAL_SOCKS_PORT, and Docker must publish it too.')))
+        : section('Providers', 'Your IPTV services. Each one gets its own local port, and Coaxial opens one connection per channel no matter how many devices watch.',
         m.providers.map(providerCard), addBtn),
 
       section('VPN', 'The tunnel every stream travels through. Changing anything here reconnects the VPN when you save.',
@@ -1226,7 +1242,7 @@
 
       section('Extra VPN variables', 'Anything else the built-in VPN client understands, passed straight through as environment variables.', extraEditor()),
 
-      section('Player login', 'The username and password your TV apps use to connect to Coaxial. This is separate from your provider logins.',
+      S.socks ? null : section('Player login', 'The username and password your TV apps use to connect to Coaxial. This is separate from your provider logins.',
         h('div', { class: 'card panel' }, h('div', { class: 'grid' },
           field({ label: 'Username', path: 'player.user', value: m.player.user, set: function (x) { m.player.user = x; } }),
           field({ label: 'Password', path: 'player.password', value: m.player.password, secret: true, isSet: m.player.password_set, set: function (x) { m.player.password = x; } })))),
@@ -1246,6 +1262,7 @@
       var r = await api('GET', '/api/settings');
       if (!r.ok || !r.data) throw new Error('bad settings');
       S.base = normalize(r.data); S.cur = clone(S.base); S.problem = r.data.problem || '';
+      S.socks = r.data.mode === 'socks5' ? r.data.socks_port : 0;
       S.errors = {}; S.general = [];
     } catch (e) {
       S.failed = true;
@@ -1430,7 +1447,7 @@
     await loadSettings();
     // First run lands on Settings, where the setup panel is.
     if (fresh) {
-      if (S.base && !S.base.providers.length) history.replaceState(null, '', '#/settings');
+      if (S.base && (S.socks ? !S.base.vpn.service_provider : !S.base.providers.length)) history.replaceState(null, '', '#/settings');
       show();
     }
   }
