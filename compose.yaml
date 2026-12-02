@@ -12,8 +12,10 @@ services:
       - /dev/net/tun:/dev/net/tun     # the built-in VPN needs it
     volumes:
       - ./config:/config              # the one bind mount: settings.json and the VPN's files
-    environment:                      # the page's port until one is saved in the page: UI_PORT in .env
-      - COAXIAL_UI_PORT=${UI_PORT:-8195}
+    environment:                      # all set in .env
+      - COAXIAL_UI_PORT=${UI_PORT:-8195}        # the page's port until one is saved in the page
+      - COAXIAL_MODE=${MODE:-iptv}              # iptv, or socks5 for a SOCKS5 proxy through the VPN
+      - COAXIAL_SOCKS_PORT=${SOCKS_PORT:-1080}  # socks5 mode only
     logging:
       options:                        # the log writes a line for every request: keep at most 3 x 10 MB
         max-size: "10m"

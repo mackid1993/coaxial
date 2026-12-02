@@ -303,7 +303,7 @@
 
   function renderStatus() {
     var d = st.data, vpn = d.vpn || {}, provs = d.providers || [], playing = d.playing || [];
-    var socks = d.mode === 'socks5' ? d.socks_port : 0; // SOCKS5 mode: no providers, the open connections instead of streams
+    var socks = d.mode === 'socks5' ? d.socks_port : 0; // SOCKS5 mode: no providers or streams, the proxy address instead
     var place = [vpn.city, vpn.country].filter(Boolean).join(', ');
 
     var finding = !!(vpn.server && vpn.server.switching); // the tunnel comes and goes on purpose: one steady state, not up, down, up
@@ -336,7 +336,7 @@
     playing.forEach(function (p) { devices[p.device] = 1; });
     var nDev = Object.keys(devices).length;
     setText($('#status-summary'), finding ? 'Moving to a better server. Streams are on hold for a moment.' : !vpn.up ? 'The tunnel is down.'
-      : socks ? 'The tunnel is up. SOCKS5 proxy on port ' + socks + '.'
+      : socks ? 'The tunnel is up. Your app\'s proxy: ' + socksURL(socks)
       : !provs.length ? 'The tunnel is up. Add a provider to start watching.'
       : !playing.length ? 'The tunnel is up and nothing is playing.'
       : plural(playing.length, 'stream') + ' playing on ' + plural(nDev, 'device') + '.');
@@ -344,6 +344,8 @@
     if (d.version) { var v = $('#version'); setText(v, /^v/.test(d.version) ? d.version : 'v' + d.version); v.hidden = false; }
 
     // Providers (none in SOCKS5 mode: the section is left out)
+    $('#socks-box').hidden = !socks;
+    if (socks) setText($('#socks-url'), socksURL(socks));
     $('#providers-head').hidden = !!socks;
     $('#providers').hidden = !provs.length || !!socks;
     $('#providers-empty').hidden = !!provs.length || !!socks;
@@ -412,6 +414,21 @@
     st.painted = true;
     renderLive();
   }
+
+  // The address an app is given in SOCKS5 mode: this page's host, the SOCKS5 port, and socks5:// in front.
+  function socksURL(port) { return 'socks5://' + location.hostname + ':' + port; }
+  document.addEventListener('click', function (e) {
+    if (!e.target.closest || !e.target.closest('#socks-copy')) return;
+    var text = $('#socks-url').textContent, ok = false;
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { toast('Copied ' + text); }, function () { toast('Select the address and copy it', true); });
+      return;
+    }
+    var r = document.createRange(); r.selectNodeContents($('#socks-url'));
+    var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    try { ok = document.execCommand('copy'); } catch (x) { ok = false; }
+    toast(ok ? 'Copied ' + text : 'Select the address and copy it', !ok);
+  });
 
   var FORMAT_SHORT = { 'MPEG-TS fed from HLS': 'TS from HLS' };
 
@@ -1201,9 +1218,9 @@
     addBtn.addEventListener('click', addProvider);
 
     add(root, [
-      S.socks ? section('SOCKS5 proxy', 'Coaxial runs as a SOCKS5 proxy (COAXIAL_MODE=socks5): no IPTV providers and no player login.',
-        h('div', { class: 'note', html: icon('info') }, h('span', null, 'Set your app\'s proxy to ', h('code', { text: 'socks5://' + location.hostname + ':' + S.socks }),
-          ', with no username or password. It must start with socks5:// (or socks5h://). A proxy set as http:// or https:// does not work: every request is refused, and the log says so. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. The port is COAXIAL_SOCKS_PORT, and Docker must publish it too.')))
+      S.socks ? section('SOCKS5 proxy', 'Coaxial runs as a SOCKS5 proxy (MODE=socks5 in the .env file): no IPTV providers and no player login.',
+        h('div', { class: 'note', html: icon('info') }, h('span', null, 'Set your app\'s proxy to ', h('code', { text: socksURL(S.socks) }),
+          ', with no username or password. It must start with socks5:// (or socks5h://). A proxy set as http:// or https:// does not work: every request is refused, and the log says so. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. The port is SOCKS_PORT in the .env file, and Docker must publish it too: set PORT_1 to the same port.')))
         : section('Providers', 'Your IPTV services. Each one gets its own local port, and Coaxial opens one connection per channel no matter how many devices watch.',
         m.providers.map(providerCard), addBtn),
 

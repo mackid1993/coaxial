@@ -28,6 +28,9 @@ What it does:
   playing, and undone if the VPN does not connect with it.
 - **Your provider login stays private.** Players only ever see the login you chose for them.
 - **Set up in a web page.** No files to edit, and a status page that shows what is playing and where the VPN comes out.
+- **Or a SOCKS5 proxy through the VPN.** Set `MODE=socks5` and the same container becomes a SOCKS5 proxy, for apps
+  that want one when your VPN service offers none. Your app's proxy is then `socks5://<this machine>:1080`. See
+  [SOCKS5 mode](#socks5-mode).
 
 ## Use MPEG-TS. HLS is unsupported
 
@@ -101,8 +104,10 @@ services:
       - /dev/net/tun:/dev/net/tun     # the built-in VPN needs it
     volumes:
       - ./config:/config              # the one bind mount: settings.json and the VPN's files
-    environment:                      # the page's port until one is saved in the page: UI_PORT in .env
-      - COAXIAL_UI_PORT=${UI_PORT:-8195}
+    environment:                      # all set in .env
+      - COAXIAL_UI_PORT=${UI_PORT:-8195}        # the page's port until one is saved in the page
+      - COAXIAL_MODE=${MODE:-iptv}              # iptv, or socks5 for a SOCKS5 proxy through the VPN
+      - COAXIAL_SOCKS_PORT=${SOCKS_PORT:-1080}  # socks5 mode only
     logging:
       options:                        # the log writes a line for every request: keep at most 3 x 10 MB
         max-size: "10m"
@@ -154,6 +159,14 @@ PORT_2=8096
 
 # ---- Port for the settings and status page -------------------------------------
 UI_PORT=8195
+
+# ---- SOCKS5 mode (leave these out for the IPTV proxy) ---------------------------
+# MODE=socks5 turns Coaxial into a SOCKS5 proxy whose way out is the VPN, with no
+# providers and no player login. Set PORT_1 to the same port as SOCKS_PORT so
+# Docker opens it, and leave out the other PORT_n lines. Your app's proxy is then:
+#   socks5://<this machine's address>:1080      (not http://, not https://)
+# MODE=socks5
+# SOCKS_PORT=1080
 ```
 
 </details>
@@ -164,6 +177,54 @@ Ports are set in `.env`, never in the compose file. Each provider needs its own.
 Open `http://<this machine>:8195` (or the `UI_PORT` you set in `.env`). Enter your VPN and provider settings and save.
 In each player, add an Xtream login with the address `http://<this machine>:<the provider's port>` and the player login
 you chose.
+
+## SOCKS5 mode
+
+Some apps take a SOCKS5 proxy instead of an Xtream login, and many VPN services (Proton VPN among them) offer no
+SOCKS5 proxy of their own. With `MODE=socks5`, the same Coaxial image becomes a SOCKS5 proxy whose way out is the
+VPN, with the same VPN client, the same server picking and the same web page. There are no providers and no player
+login in this mode.
+
+**The address to put in your app:**
+
+```
+socks5://<this machine's address>:1080
+```
+
+- **It must start with `socks5://`** (or `socks5h://`, which also sends names to look up inside the VPN). An app
+  set to `http://` or `https://` with this port does not work: every request is refused. Coaxial answers an
+  `http://` request with an error that names the right address, and its log says so once a minute.
+- **No username or password.** Leave those fields empty.
+- **The web page shows it.** The Status view shows the exact address, with a `Copy` button, built from the
+  address you opened the page at. Settings shows it too.
+
+**Set it up.** In `.env`:
+
+```
+MODE=socks5
+SOCKS_PORT=1080
+PORT_1=1080
+UI_PORT=8195
+```
+
+`PORT_1` must equal `SOCKS_PORT`, so Docker opens that port; leave out the other `PORT_n` lines. Run
+`docker compose up -d`, open the web page, fill in the VPN and save. To go back to the IPTV proxy, remove `MODE`
+and `SOCKS_PORT` and put your provider ports back in `PORT_n`; the providers saved in `settings.json` are kept in
+both modes.
+
+How it behaves:
+
+- **TCP only.** It offers SOCKS5 CONNECT, which is what apps use for web and video traffic. BIND and UDP are
+  refused.
+- **No login, like the rest of Coaxial.** Keep the port on your own network and never forward it from the
+  internet. The container itself (127.0.0.1, where the VPN's name service lives) cannot be reached through it.
+- **What counts as playing is traffic:** any byte through the proxy in the last 30 seconds. The hourly server
+  check and a move to a better server wait until nothing has gone through for about five and a half minutes (30
+  seconds plus the usual 5 minutes), a VPN client update for about ten and a half, and each looks again right
+  before it acts. A connection left open with nothing moving does not count, so a move can cut
+  it; the app connects again.
+- **The Status view shows the tunnel only.** Where connections go is never listed on the page. The log names
+  them at the `everything` level.
 
 ## The web page
 
@@ -329,7 +390,8 @@ leave both server boxes empty, Coaxial chooses the server for you. It does not d
   that server, so you can watch right away.
 - **What counts as playing.** A live channel open on any device, a device that asked for an HLS playlist in the last
   30 seconds, and a movie, episode or catch-up until a minute after its last part was sent. The same rule decides when
-  a VPN client update may install (below).
+  a VPN client update may install (below). In [SOCKS5 mode](#socks5-mode) it is traffic: any byte through the proxy
+  in the last 30 seconds.
 - **`Check servers now`** on the Status view runs a round right away. It never reconnects anything.
 - **A provider locked to one address.** Once a server is chosen, Coaxial does not move by itself; `Switch now` still
   works.

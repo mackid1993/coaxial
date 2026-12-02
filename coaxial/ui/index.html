@@ -101,6 +101,15 @@
         </dl>
       </article>
 
+      <div id="socks-box" hidden>
+        <div class="sec-head"><h2>Proxy address for your app</h2></div>
+        <div class="card socks-card">
+          <code class="socks-url" id="socks-url"></code>
+          <button type="button" class="btn sm" id="socks-copy">Copy</button>
+          <p class="socks-help">Put this in your app's proxy setting exactly as shown, starting with <code>socks5://</code>. No username or password. A proxy set as <code>http://</code> or <code>https://</code> does not work.</p>
+        </div>
+      </div>
+
       <div class="sec-head" id="providers-head"><h2>Providers</h2></div>
       <div class="providers" id="providers">
         <div class="card prov skeleton" aria-hidden="true"></div>
