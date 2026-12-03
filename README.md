@@ -29,7 +29,8 @@ What it does:
 - **Your provider login stays private.** Players only ever see the login you chose for them.
 - **Set up in a web page.** No files to edit, and a status page that shows what is playing and where the VPN comes out.
 - **Or a SOCKS5 proxy through the VPN.** Set `MODE=socks5` and the same container becomes a SOCKS5 proxy, for apps
-  that want one when your VPN service offers none. Your app's proxy is then `socks5://<this machine>:1080`. See
+  that want one when your VPN service offers none. Your app's proxy is then `socks5://<this machine>:1080`, or
+  `http://<this machine>:1080` for an app that takes only an HTTP proxy. See
   [SOCKS5 mode](#socks5-mode).
 
 ## Use MPEG-TS. HLS is unsupported
@@ -183,23 +184,29 @@ you chose.
 
 ## SOCKS5 mode
 
-Some apps take a SOCKS5 proxy instead of an Xtream login, and many VPN services (Proton VPN among them) offer no
-SOCKS5 proxy of their own. With `MODE=socks5`, the same Coaxial image becomes a SOCKS5 proxy whose way out is the
-VPN, with the same VPN client, the same server picking and the same web page. There are no providers and no player
-login in this mode.
+Some apps take a proxy instead of an Xtream login, and many VPN services (Proton VPN among them) offer none of
+their own. With `MODE=socks5`, the same Coaxial image becomes a proxy whose way out is the VPN, with the same VPN
+client, the same server picking and the same web page. There are no providers and no player login in this mode.
+One port serves two kinds of proxy, SOCKS5 and HTTP.
 
-**The address to put in your app:**
+**The address to put in your app (pick the one its proxy setting takes):**
 
 ```
-socks5://<this machine's address>:1080
+socks5://<this machine's address>:1080     for an app that takes a SOCKS5 proxy
+http://<this machine's address>:1080       for an app that takes only an HTTP proxy
 ```
 
-- **It must start with `socks5://`** (or `socks5h://`, which also sends names to look up inside the VPN). An app
-  set to `http://` or `https://` with this port does not work: every request is refused. Coaxial answers an
-  `http://` request with an error that names the right address, and its log says so once a minute.
+- **SOCKS5:** `socks5://` (or `socks5h://`, which also sends names to look up inside the VPN).
+- **HTTP:** for apps whose proxy setting takes only `http://`. ffmpeg's `-http_proxy` is one: given a `socks5://`
+  address it ignores it and connects directly, outside the VPN, so an app that passes its proxy setting to
+  ffmpeg needs this one. Addresses that start with `https://` still work through it (CONNECT) and stay
+  encrypted all the way; plain `http://` addresses are forwarded.
+- **Never type `https://` in front of the proxy address.** The proxy itself is reached as `http://`; that is
+  not the same as the sites behind it. An `https://` or `socks4://` setting is refused, and the log says so once
+  a minute.
 - **No username or password.** Leave those fields empty.
-- **The web page shows it.** The Status view shows the exact address, with a `Copy` button, built from the
-  address you opened the page at. Settings shows it too.
+- **The web page shows both.** The Status view shows the exact addresses, each with a `Copy` button, built from
+  the address you opened the page at. Settings shows them too.
 
 **Set it up.** In `.env`:
 
@@ -217,8 +224,10 @@ both modes.
 
 How it behaves:
 
-- **TCP only.** It offers SOCKS5 CONNECT, which is what apps use for web and video traffic. BIND and UDP are
-  refused.
+- **TCP only.** It offers SOCKS5 CONNECT and HTTP CONNECT and forwarding, which is what apps use for web and
+  video traffic. SOCKS5 BIND and UDP are refused.
+- **A far end that goes quiet is let go.** A connection whose server sends nothing for 20 seconds (as on a live
+  channel in the IPTV proxy) is closed, so the app asks again at once instead of waiting out its own timeout.
 - **No login, like the rest of Coaxial.** Keep the port on your own network and never forward it from the
   internet. The container itself (127.0.0.1, where the VPN's name service lives) cannot be reached through it.
 - **What counts as playing is traffic:** any byte through the proxy in the last 30 seconds. The hourly server
