@@ -2,20 +2,23 @@
 // it ignores a socks5:// address and connects directly, outside the VPN) is served on the same port: a request
 // that starts with a letter is HTTP, one that starts with 5 is SOCKS5. Both go out the same way (socksDialer,
 // through the VPN) and count as traffic the same way. CONNECT carries https:// addresses (the bytes are relayed
-// as for SOCKS5); a plain request (GET http://host/path) is forwarded and its answer sent back, request after
-// request on one connection while both sides keep it.
+// as for SOCKS5); a plain request (GET http://host/path) is forwarded and its answer sent back.
+//
+// The HTTP side is the standard library's: net/http's Server reads the requests and keeps the connection between
+// them, and httputil.ReverseProxy forwards each one (hop-by-hop headers, chunked answers sent on chunked, keep-alive
+// both ways). Coaxial adds only the way out (socksDialer), the traffic count and the stall limit on an answer.
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
-	"strconv"
+	"net/http/httputil"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -23,19 +26,16 @@ import (
 // socksQuiet: a playlist or an address an IPTV server works out before it answers can take tens of seconds.
 const httpHeadWait = 90 * time.Second
 
-// httpProxyOut: the connections out for forwarded requests (through the VPN, never through another proxy).
-// Connections are not kept between requests here: each client connection has its own, kept while it is.
-func httpProxyOut() *http.Transport {
-	return &http.Transport{
-		Proxy:                 nil,
-		DialContext:           socksDialer.DialContext,
-		DisableCompression:    true, // (the answer goes back as the server sent it)
-		DisableKeepAlives:     false,
-		MaxIdleConnsPerHost:   2,
-		IdleConnTimeout:       socksQuiet,
-		ResponseHeaderTimeout: httpHeadWait,
-		TLSHandshakeTimeout:   socksDialWait,
-	}
+// httpOut: the connections out for forwarded requests (through the VPN, never through another proxy), shared by
+// every client so a connection to a server is reused from one request to the next, whichever client asked.
+var httpOut = &http.Transport{
+	Proxy:                 nil,
+	DialContext:           socksDialer.DialContext,
+	DisableCompression:    true, // (the answer goes back as the server sent it)
+	MaxIdleConnsPerHost:   8,
+	IdleConnTimeout:       90 * time.Second,
+	ResponseHeaderTimeout: httpHeadWait,
+	TLSHandshakeTimeout:   socksDialWait,
 }
 
 // prefixed: a connection whose first bytes were already read (to tell SOCKS5 from HTTP) and are read again.
@@ -46,9 +46,52 @@ type prefixed struct {
 
 func (p *prefixed) Read(b []byte) (int, error) { return p.r.Read(b) }
 
+// oneConn: a listener that hands net/http's Server the one connection, then waits until that connection is done.
+type oneConn struct {
+	c    net.Conn
+	once sync.Once
+	done chan struct{}
+}
+
+func (l *oneConn) Accept() (net.Conn, error) {
+	var c net.Conn
+	l.once.Do(func() { c = l.c })
+	if c != nil {
+		return c, nil
+	}
+	<-l.done
+	return nil, net.ErrClosed
+}
+func (l *oneConn) Close() error   { return nil }
+func (l *oneConn) Addr() net.Addr { return l.c.LocalAddr() }
+
+// debugLog sends the standard library's own messages (a copy cut short, a bad request) to the debug log.
+type debugLog struct{}
+
+func (debugLog) Write(p []byte) (int, error) {
+	lg.Debug().Msgf("HTTP proxy: %s", strings.TrimSpace(string(p)))
+	return len(p), nil
+}
+
+// countedBody counts an answer's bytes as traffic and gives up on a far end that sends nothing for socksQuiet in
+// the middle of it (the client sees the answer cut short, and asks again).
+type countedBody struct {
+	body io.ReadCloser
+	sc   *socksConn
+}
+
+func (b *countedBody) Read(p []byte) (int, error) {
+	n, err := readWithDeadline(b.body, p, socksQuiet)
+	if n > 0 {
+		socksTouch()
+		b.sc.moved.Add(int64(n))
+	}
+	return n, err
+}
+func (b *countedBody) Close() error { return b.body.Close() }
+
 // httpServe handles one client connection that speaks HTTP to the proxy port; head holds the bytes already read.
 func httpServe(c net.Conn, who string, head []byte) {
-	br := bufio.NewReaderSize(&prefixed{c, io.MultiReader(strings.NewReader(string(head)), c)}, 32<<10)
 	sc := &socksConn{who: who, came: mono(), ends: [2]net.Conn{c, c}}
 	socksMu.Lock()
 	socksOpen[sc] = true
@@ -58,40 +101,64 @@ func httpServe(c net.Conn, who string, head []byte) {
 		delete(socksOpen, sc)
 		socksMu.Unlock()
 	}()
-	out := httpProxyOut()
-	defer out.CloseIdleConnections()
-	for {
-		c.SetReadDeadline(time.Now().Add(socksHelloWait)) // (a client keeps a connection for its next request this long)
-		req, err := http.ReadRequest(br)
-		if err != nil {
-			return
-		}
-		c.SetReadDeadline(time.Time{})
-		socksTouch()
-		if req.Method == http.MethodConnect {
-			httpConnect(c, br, req, sc)
-			return
-		}
-		if !req.URL.IsAbs() || (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Host == "" {
-			httpRefuse(c, 400, "Coaxial: this port is a proxy. Ask for a full address (http://host/path), or CONNECT host:port.")
-			return
-		}
-		if !httpForward(c, req, sc, out) {
-			return
-		}
+	ln := &oneConn{c: &prefixed{c, io.MultiReader(strings.NewReader(string(head)), c)}, done: make(chan struct{})}
+	var end sync.Once
+	finish := func() { end.Do(func() { close(ln.done) }) }
+	fwd := &httputil.ReverseProxy{
+		Rewrite:       func(pr *httputil.ProxyRequest) { pr.Out.URL = pr.In.URL; pr.Out.Host = pr.In.Host },
+		Transport:     httpOut,
+		FlushInterval: -1, // (each piece goes on as it arrives: a live playlist or segment is never held back)
+		ErrorLog:      log.New(debugLog{}, "", 0),
+		ModifyResponse: func(r *http.Response) error {
+			socksTouch()
+			r.Body = &countedBody{r.Body, sc}
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			code := http.StatusBadGateway
+			switch {
+			case errors.Is(err, errNotAllowed):
+				code = http.StatusForbidden
+			case errors.Is(err, context.DeadlineExceeded), strings.Contains(err.Error(), "timeout"):
+				code = http.StatusGatewayTimeout
+			}
+			lg.Debug().Str("device", who).Str("to", r.URL.Host).Msgf("HTTP proxy: %s's request to %s failed: %s", who, r.URL.Host, plain(err))
+			http.Error(w, "Coaxial: "+r.URL.Host+" did not answer: "+plain(err), code)
+		},
 	}
+	srv := &http.Server{
+		ReadHeaderTimeout: socksHelloWait,
+		IdleTimeout:       socksHelloWait, // (a client keeps a connection for its next request this long)
+		ErrorLog:          log.New(debugLog{}, "", 0),
+		ConnState: func(_ net.Conn, s http.ConnState) {
+			if s == http.StateClosed {
+				finish()
+			}
+		},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			socksTouch()
+			if r.Method == http.MethodConnect {
+				defer finish()
+				httpConnect(w, r, c, sc)
+				return
+			}
+			if !r.URL.IsAbs() || (r.URL.Scheme != "http" && r.URL.Scheme != "https") || r.URL.Host == "" {
+				w.Header().Set("Connection", "close")
+				http.Error(w, "Coaxial: this port is a proxy. Ask for a full address (http://host/path), or CONNECT host:port.", http.StatusBadRequest)
+				return
+			}
+			sc.to = r.URL.Host
+			fwd.ServeHTTP(w, r)
+		}),
+	}
+	srv.Serve(ln)
+	<-ln.done
 }
 
-// httpRefuse answers with a short text and the connection closed.
-func httpRefuse(c net.Conn, code int, text string) {
-	text += "\n"
-	fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
-		code, http.StatusText(code), len(text), text)
-}
-
-// httpConnect: CONNECT host:port. Answered 200 once the far end is connected, then bytes both ways as for SOCKS5.
-func httpConnect(c net.Conn, br *bufio.Reader, req *http.Request, sc *socksConn) {
-	target := req.Host
+// httpConnect: CONNECT host:port. Answered 200 once the far end is connected, then bytes both ways as for SOCKS5,
+// on the client's own connection c (taken over from net/http's Server).
+func httpConnect(w http.ResponseWriter, r *http.Request, c net.Conn, sc *socksConn) {
+	target := r.Host
 	if _, _, err := net.SplitHostPort(target); err != nil {
 		target = net.JoinHostPort(target, "443")
 	}
@@ -100,88 +167,27 @@ func httpConnect(c net.Conn, br *bufio.Reader, req *http.Request, sc *socksConn)
 	up, err := socksDialer.DialContext(ctx, "tcp", target)
 	cancel()
 	if err != nil {
-		code := 502
+		code := http.StatusBadGateway
 		if errors.Is(err, errNotAllowed) {
-			code = 403
+			code = http.StatusForbidden
 		}
-		httpRefuse(c, code, "Coaxial: "+target+" could not be connected to: "+plain(err))
+		w.Header().Set("Connection", "close")
+		http.Error(w, "Coaxial: "+target+" could not be connected to: "+plain(err), code)
 		lg.Debug().Str("device", sc.who).Str("to", target).Msgf("HTTP proxy: %s could not be connected to %s: %s", sc.who, target, plain(err))
 		return
 	}
 	defer up.Close()
+	_, rw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
 	if _, err := io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		c.Close()
 		return
 	}
 	lg.Trace().Str("device", sc.who).Str("to", target).Msgf("HTTP proxy: %s connected to %s", sc.who, target)
-	// (bytes the client sent after its CONNECT, before the answer, are in br: they go first)
-	in := &prefixed{c, io.MultiReader(io.LimitReader(br, int64(br.Buffered())), c)}
+	// (bytes the client sent after its CONNECT, before the answer, are in rw: they go first)
+	in := &prefixed{c, io.MultiReader(io.LimitReader(rw.Reader, int64(rw.Reader.Buffered())), c)}
 	socksRelay(in, c, up, sc)
 	lg.Trace().Str("device", sc.who).Str("to", target).Float64("mb", mb(sc.moved.Load())).Msgf("HTTP proxy: %s let go of %s", sc.who, target)
-}
-
-// httpForward sends one request on and its answer back. false: the connection is done with (closed by either
-// side, or the answer ran to the far end closing).
-func httpForward(c net.Conn, req *http.Request, sc *socksConn, out *http.Transport) bool {
-	sc.to = req.URL.Host
-	keep := !req.Close
-	req.RequestURI = ""
-	dropHop(req.Header)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	resp, err := out.RoundTrip(req.WithContext(ctx))
-	if err != nil {
-		code := 502
-		switch {
-		case errors.Is(err, errNotAllowed):
-			code = 403
-		case errors.Is(err, context.DeadlineExceeded), strings.Contains(err.Error(), "timeout"):
-			code = 504
-		}
-		httpRefuse(c, code, "Coaxial: "+req.URL.Host+" did not answer: "+plain(err))
-		lg.Debug().Str("device", sc.who).Str("to", req.URL.Host).Msgf("HTTP proxy: %s's request to %s failed: %s", sc.who, req.URL.Host, plain(err))
-		return false
-	}
-	defer resp.Body.Close()
-	socksTouch()
-	dropHop(resp.Header)
-	body := req.Method != http.MethodHead && resp.StatusCode != 204 && resp.StatusCode != 304 && resp.StatusCode >= 200
-	if body && resp.ContentLength < 0 {
-		keep = false // (no length: the end of the answer is the end of the connection)
-	}
-	w := bufio.NewWriterSize(c, 32<<10)
-	fmt.Fprintf(w, "HTTP/1.1 %s\r\n", resp.Status)
-	if resp.ContentLength >= 0 && (body || req.Method == http.MethodHead) {
-		resp.Header.Set("Content-Length", strconv.FormatInt(resp.ContentLength, 10))
-	}
-	if !keep {
-		resp.Header.Set("Connection", "close")
-	}
-	resp.Header.Write(w)
-	io.WriteString(w, "\r\n")
-	if err := w.Flush(); err != nil {
-		return false
-	}
-	if !body {
-		return keep
-	}
-	buf := make([]byte, 32<<10)
-	var sent int64
-	for {
-		n, err := readWithDeadline(resp.Body, buf, socksQuiet) // (a far end quiet for socksQuiet ends the answer)
-		if n > 0 {
-			socksTouch()
-			sc.moved.Add(int64(n))
-			sent += int64(n)
-			if _, werr := c.Write(buf[:n]); werr != nil {
-				return false
-			}
-		}
-		if err == io.EOF {
-			return keep && (resp.ContentLength < 0 || sent == resp.ContentLength)
-		}
-		if err != nil {
-			lg.Debug().Str("device", sc.who).Str("to", req.URL.Host).Msgf("HTTP proxy: the answer from %s to %s ended: %s", req.URL.Host, sc.who, plain(err))
-			return false
-		}
-	}
 }

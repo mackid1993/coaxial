@@ -72,6 +72,7 @@ func socksListen(port int) (net.Listener, error) {
 
 // socksCloseAll ends every tunnel (the VPN came back up on a new link: the old connections cannot carry anything).
 func socksCloseAll() int {
+	httpOut.CloseIdleConnections() // (the HTTP proxy's connections kept for the next request: same addresses)
 	socksMu.Lock()
 	defer socksMu.Unlock()
 	for c := range socksOpen {
@@ -200,6 +201,7 @@ func runSocks(in io.Reader, stop <-chan struct{}) int {
 	}()
 	<-stop
 	ln.Close()
+	httpOut.CloseIdleConnections()
 	if inside != nil {
 		inside.Close()
 	}

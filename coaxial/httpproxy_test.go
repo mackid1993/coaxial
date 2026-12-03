@@ -88,6 +88,36 @@ func TestHTTPProxyForwardsAndConnects(t *testing.T) {
 	}
 }
 
+// An answer with no length (a server sending chunked, as a live playlist generator does) goes back chunked and
+// the connection stays open for the next request, as ffmpeg's playlist reloads need: an answer that ends by
+// closing the connection makes ffmpeg report the stream ended prematurely, and costs a new connection each time.
+func TestHTTPProxyChunkedKeepsTheConnection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		io.WriteString(w, "#EXTM3U\n")
+	}))
+	defer srv.Close()
+	c, err := net.Dial("tcp", socksTestServer(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	br := bufio.NewReader(c)
+	for i := 0; i < 2; i++ {
+		io.WriteString(c, "GET "+srv.URL+"/playlist.m3u8 HTTP/1.1\r\nHost: "+srv.Listener.Addr().String()+"\r\n\r\n")
+		r, err := http.ReadResponse(br, nil)
+		if err != nil {
+			t.Fatalf("request %d: %v", i+1, err)
+		}
+		b, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil || string(b) != "#EXTM3U\n" || len(r.TransferEncoding) != 1 || r.TransferEncoding[0] != "chunked" || r.Close {
+			t.Fatalf("request %d: %q %v, transfer %v, close %v; want it chunked on a kept connection", i+1, b, err, r.TransferEncoding, r.Close)
+		}
+	}
+}
+
 // A request for a part of a file (what a player sends to seek) is passed on and its 206 answer comes back.
 func TestHTTPProxyRange(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
