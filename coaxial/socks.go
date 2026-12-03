@@ -36,11 +36,9 @@ const (
 	socksHelloWait   = 30 * time.Second // a client must finish its greeting and request within this
 )
 
-// socksQuiet: how long the far end (the provider) may send nothing before the connection is closed, as liveQuiet
-// is for a live channel in IPTV mode and keepIdle for an idle connection there. A connection whose far end went
-// quiet without closing (a VPN server move or restart, a tunnel drop) otherwise held the player until its own
-// timeout (ffmpeg's -rw_timeout can be 90 s), where a closed connection makes it ask again at once. Above the
-// longest pause providers make on a healthy live stream (6 to 12 s). (A variable for the tests.)
+// socksQuiet: for a plain HTTP request forwarded by the HTTP proxy (httpproxy.go), how long the answer may send
+// nothing before it is ended, as liveQuiet is for a live channel in IPTV mode. Tunnels (SOCKS5 CONNECT and HTTP
+// CONNECT) have no such timer. (A variable for the tests.)
 var socksQuiet = liveQuiet * time.Second
 
 // socksPort: the SOCKS5 port when the container runs in SOCKS5 mode, 0 in IPTV mode (set by the launcher from
@@ -258,23 +256,43 @@ func socksServe(c net.Conn) {
 }
 
 // socksRelay carries bytes between a client (read from in, which is c or c with bytes already read in front) and
-// the far end up, until the far end ends, goes quiet for socksQuiet, or the client is gone. Both are closed after.
+// the far end up with the standard library's io.Copy, one copy each way. When one side finishes sending, the other
+// side is told with a half-close (RFC 793) and the rest of its answer still goes through; when either copy fails,
+// both connections are closed. There is no timer: a tunnel stays open as long as both ends keep it, as with any
+// TCP proxy, and a dead peer is noticed by TCP itself (keepalive), not by guessing from a silence.
 func socksRelay(in, c, up net.Conn, sc *socksConn) {
-	down, sent := make(chan struct{}), make(chan error, 1)
-	go func() { socksCopy(c, up, sc, socksQuiet); close(down) }() // the far end to the client
-	go func() { sent <- socksCopy(up, in, sc, 0) }()              // the client to the far end
-	select {
-	case <-down: // the far end ended, went quiet for socksQuiet, or the client is gone
-	case err := <-sent:
-		// The client finished sending (a half-close, RFC 793): the far end is told and its answer still goes
-		// back, until it ends or goes quiet. Closing both here lost answers to clients that half-close.
-		if hc, ok := up.(interface{ CloseWrite() error }); err == nil && ok && hc.CloseWrite() == nil {
-			<-down
+	ended := make(chan error, 2)
+	pipe := func(dst, src net.Conn) {
+		_, err := io.Copy(dst, socksCounted{src, sc})
+		if hc, ok := dst.(interface{ CloseWrite() error }); !ok || hc.CloseWrite() != nil {
+			dst.Close()
 		}
+		ended <- err
 	}
-	c.Close() // (both are let go: no copy is left waiting on a connection nobody uses)
+	go pipe(up, in) // the client to the far end
+	go pipe(c, up)  // the far end to the client
+	if err := <-ended; err != nil {
+		c.Close() // (a failed side ends the tunnel: no copy is left waiting on a connection nobody uses)
+		up.Close()
+	}
+	<-ended
+	c.Close()
 	up.Close()
-	<-down
+}
+
+// socksCounted counts every byte read through the proxy as traffic (what tells the launcher something is playing).
+type socksCounted struct {
+	net.Conn
+	sc *socksConn
+}
+
+func (r socksCounted) Read(p []byte) (int, error) {
+	n, err := r.Conn.Read(p)
+	if n > 0 {
+		socksTouch()
+		r.sc.moved.Add(int64(n))
+	}
+	return n, err
 }
 
 // socksDialer connects through the container's default route, which is the VPN, and refuses what socksAllowed
@@ -288,34 +306,6 @@ var socksDialer = &net.Dialer{Control: func(_, address string, _ syscall.RawConn
 }}
 
 var errNotAllowed = errors.New("that address is not allowed through this proxy")
-
-// socksCopy copies from src to dst until either fails or src ends, counting every byte as traffic. quiet (0:
-// none): src may send nothing for this long before the copy ends. Returns nil when src ended normally.
-func socksCopy(dst, src net.Conn, sc *socksConn, quiet time.Duration) error {
-	buf := make([]byte, 32<<10)
-	for {
-		if quiet > 0 {
-			src.SetReadDeadline(time.Now().Add(quiet))
-		}
-		n, err := src.Read(buf)
-		if n > 0 {
-			socksTouch()
-			sc.moved.Add(int64(n))
-			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return werr
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			if errors.Is(err, os.ErrDeadlineExceeded) {
-				lg.Debug().Str("device", sc.who).Str("to", sc.to).Msgf("SOCKS5: %s sent nothing to %s for %v; the connection is closed", sc.to, sc.who, quiet)
-			}
-			return err
-		}
-	}
-}
 
 // socksHello reads the greeting and the request and returns where to connect ("host:port"). Every refusal is
 // answered as RFC 1928 says before it is returned.

@@ -33,19 +33,15 @@ func socksShortQuiet(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { socksQuiet = was })
 }
 
-// A far end that goes quiet without closing (a tunnel that dropped under it) is let go after socksQuiet, so the
-// player sees the connection end and asks again, instead of waiting out its own timeout. Pauses shorter than
-// socksQuiet (a provider's lumps) keep the connection.
-func TestSocksQuietFarEndIsLetGo(t *testing.T) {
-	socksShortQuiet(t, 400*time.Millisecond)
-	hold := make(chan struct{})
-	t.Cleanup(func() { close(hold) })
+// A tunnel is never cut for a silence: a far end that pauses longer than any timer the HTTP proxy uses (a live
+// stream between lumps, a keep-alive connection waiting for its next request) keeps its connection, and its next
+// bytes still arrive.
+func TestSocksQuietFarEndIsKept(t *testing.T) {
+	socksShortQuiet(t, 200*time.Millisecond)
 	far := socksStandIn(t, func(c net.Conn) {
-		for _, b := range []string{"a", "b", "c"} {
-			c.Write([]byte(b))
-			time.Sleep(250 * time.Millisecond) // (a pause under socksQuiet)
-		}
-		<-hold // then nothing, and no close
+		c.Write([]byte("a"))
+		time.Sleep(1 * time.Second) // (five times socksQuiet)
+		c.Write([]byte("b"))
 	})
 	proxy := socksTestServer(t)
 	code, c := socksAsk(t, proxy, []byte{0}, 1, 1, net.ParseIP("127.0.0.1").To4(), far.Port)
@@ -53,16 +49,8 @@ func TestSocksQuietFarEndIsLetGo(t *testing.T) {
 		t.Fatalf("reply %#x", code)
 	}
 	c.SetDeadline(time.Now().Add(5 * time.Second))
-	began := time.Now()
-	got, err := io.ReadAll(c)
-	if string(got) != "abc" {
-		t.Fatalf("got %q (%v): pauses shorter than socksQuiet must not end the connection", got, err)
-	}
-	if err != nil {
-		t.Fatalf("the connection was not closed by the proxy after the far end went quiet: %v after %v", err, time.Since(began))
-	}
-	if d := time.Since(began); d > 750*time.Millisecond+socksQuiet+time.Second {
-		t.Fatalf("closed only after %v", d)
+	if got, err := io.ReadAll(c); string(got) != "ab" || err != nil {
+		t.Fatalf("got %q (%v): a pause in the far end's bytes must not end the tunnel", got, err)
 	}
 }
 
