@@ -421,6 +421,8 @@ TestSocksClientGoneLetsGoOfTheFarEnd 0.00
 TestSocksHalfCloseStillGetsTheAnswer 0.10
 TestSocksQuietFarEndIsKept 1.00
 TestSocksTrafficHoldsAServerMoveAndSilenceLetsItGo 1.01
+TestSocksTunnelSocketOptions 0.10
+TestSocksVPNChangedClosesTunnels 0.10
 TestSocksWatchLoopWaitsForAQuietSpellOfTraffic 180.07
 TestStatusPageAsksNoProviderWhilePlaying 2.30
 TestStatusSaysWhyTheVPNIsNotStarted 0.00

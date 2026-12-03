@@ -41,6 +41,46 @@ const (
 // CONNECT) have no such timer. (A variable for the tests.)
 var socksQuiet = liveQuiet * time.Second
 
+// How a dead peer is noticed on a tunnel, with what TCP itself offers instead of a timer on silence: keepalive
+// probes after socksKeepAlive.Idle without traffic (a live peer answers them, so an idle tunnel stays open; a dead
+// one is given up after Idle + Interval*Count, about 25 s), and TCP_USER_TIMEOUT for bytes sent that are never
+// acknowledged (without it Linux retries for about 15 minutes). Both ends of every tunnel get both. And when the
+// VPN comes back up on a new link, every tunnel is closed at once (/vpn-changed): their old addresses are gone.
+var socksKeepAlive = net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3}
+
+const (
+	socksUserTimeout = 30 * time.Second
+	tcpUserTimeout   = 0x12 // TCP_USER_TIMEOUT (linux/tcp.h)
+)
+
+// socksSockopt sets TCP_USER_TIMEOUT on a socket (a listening one passes it on to every connection it accepts).
+func socksSockopt(c syscall.RawConn) error {
+	var err error
+	if cerr := c.Control(func(fd uintptr) {
+		err = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_TCP, tcpUserTimeout, int(socksUserTimeout/time.Millisecond))
+	}); cerr != nil {
+		return cerr
+	}
+	return err
+}
+
+// socksListen opens the proxy port with the keepalive and TCP_USER_TIMEOUT above for every client.
+func socksListen(port int) (net.Listener, error) {
+	lc := net.ListenConfig{KeepAliveConfig: socksKeepAlive, Control: func(_, _ string, c syscall.RawConn) error { return socksSockopt(c) }}
+	return lc.Listen(context.Background(), "tcp", ":"+strconv.Itoa(port))
+}
+
+// socksCloseAll ends every tunnel (the VPN came back up on a new link: the old connections cannot carry anything).
+func socksCloseAll() int {
+	socksMu.Lock()
+	defer socksMu.Unlock()
+	for c := range socksOpen {
+		c.ends[0].Close()
+		c.ends[1].Close()
+	}
+	return len(socksOpen)
+}
+
 // socksPort: the SOCKS5 port when the container runs in SOCKS5 mode, 0 in IPTV mode (set by the launcher from
 // COAXIAL_MODE and COAXIAL_SOCKS_PORT at its start; the SOCKS part is handed the port).
 var socksPort int
@@ -130,10 +170,10 @@ func runSocks(in io.Reader, stop <-chan struct{}) int {
 	if !ok {
 		n = defaultSocksPort
 	}
-	ln, err := net.Listen("tcp", ":"+strconv.Itoa(n))
+	ln, err := socksListen(n)
 	for try := 0; errors.Is(err, syscall.EADDRINUSE) && try < 20; try++ { // (as the proxy part: a port let go a moment ago)
 		time.Sleep(250 * time.Millisecond)
-		ln, err = net.Listen("tcp", ":"+strconv.Itoa(n))
+		ln, err = socksListen(n)
 	}
 	if err != nil {
 		lg.Error().Msgf("SOCKS5 PROXY NOT STARTED: port %d could not be opened (%v)", n, err)
@@ -185,7 +225,12 @@ func socksInside(w http.ResponseWriter, r *http.Request) {
 		st["playing"] = []any{} // (nothing is listed in this mode)
 		data, _ := json.Marshal(st)
 		answer(w, 200, "application/json", string(data))
-	case "/vpn-changed", "/log-level":
+	case "/vpn-changed":
+		if n := socksCloseAll(); n > 0 {
+			say("SOCKS5: the VPN reconnected on a new link; %d open connection(s) closed so their apps connect again at once", n)
+		}
+		insideStatus(w, r)
+	case "/log-level":
 		insideStatus(w, r)
 	default:
 		answer(w, 404, "", "")
@@ -297,12 +342,12 @@ func (r socksCounted) Read(p []byte) (int, error) {
 
 // socksDialer connects through the container's default route, which is the VPN, and refuses what socksAllowed
 // refuses (also when a name resolves to it).
-var socksDialer = &net.Dialer{Control: func(_, address string, _ syscall.RawConn) error {
+var socksDialer = &net.Dialer{KeepAliveConfig: socksKeepAlive, Control: func(_, address string, c syscall.RawConn) error {
 	host, _, _ := net.SplitHostPort(address)
 	if ip := net.ParseIP(host); ip == nil || !socksAllowed(ip) {
 		return errNotAllowed
 	}
-	return nil
+	return socksSockopt(c)
 }}
 
 var errNotAllowed = errors.New("that address is not allowed through this proxy")
