@@ -2,7 +2,8 @@
 // launcher, the same VPN program, the same server picker, but no IPTV providers and no player login. In place of
 // the proxy part the launcher starts this part (the same program, "coaxial socks", run as nobody), which
 // listens on COAXIAL_SOCKS_PORT (1080 unless set) and connects each client through the tunnel (RFC 1928, CONNECT
-// only, no login: a home network appliance, like the provider ports).
+// only, no login: a home network appliance, like the provider ports). The same port is also an HTTP proxy
+// (httpproxy.go), for apps whose proxy setting takes only http://.
 //
 // What counts as playing here is traffic: any byte relayed either way in the last socksBusy seconds. The
 // launcher's timed work (the hourly server ping round, a move to a better server, a gluetun update) waits, as in
@@ -217,6 +218,11 @@ func socksServe(c net.Conn) {
 	target, err := socksHello(c)
 	var wrong notSocks5
 	if errors.As(err, &wrong) {
+		if wrong.first >= 'A' && wrong.first <= 'Z' { // an HTTP proxy request (GET, CONNECT, ...)
+			c.SetDeadline(time.Time{})
+			httpServe(c, who, wrong.got[:])
+			return
+		}
 		socksWrongKind(c, who, wrong.first)
 		return
 	}
@@ -244,9 +250,19 @@ func socksServe(c net.Conn) {
 	socksMu.Unlock()
 	socksTouch()
 	lg.Trace().Str("device", who).Str("to", target).Msgf("SOCKS5: %s connected to %s", who, target)
+	socksRelay(c, c, up, sc)
+	socksMu.Lock()
+	delete(socksOpen, sc)
+	socksMu.Unlock()
+	lg.Trace().Str("device", who).Str("to", target).Float64("mb", mb(sc.moved.Load())).Msgf("SOCKS5: %s let go of %s", who, target)
+}
+
+// socksRelay carries bytes between a client (read from in, which is c or c with bytes already read in front) and
+// the far end up, until the far end ends, goes quiet for socksQuiet, or the client is gone. Both are closed after.
+func socksRelay(in, c, up net.Conn, sc *socksConn) {
 	down, sent := make(chan struct{}), make(chan error, 1)
 	go func() { socksCopy(c, up, sc, socksQuiet); close(down) }() // the far end to the client
-	go func() { sent <- socksCopy(up, c, sc, 0) }()               // the client to the far end
+	go func() { sent <- socksCopy(up, in, sc, 0) }()              // the client to the far end
 	select {
 	case <-down: // the far end ended, went quiet for socksQuiet, or the client is gone
 	case err := <-sent:
@@ -259,10 +275,6 @@ func socksServe(c net.Conn) {
 	c.Close() // (both are let go: no copy is left waiting on a connection nobody uses)
 	up.Close()
 	<-down
-	socksMu.Lock()
-	delete(socksOpen, sc)
-	socksMu.Unlock()
-	lg.Trace().Str("device", who).Str("to", target).Float64("mb", mb(sc.moved.Load())).Msgf("SOCKS5: %s let go of %s", who, target)
 }
 
 // socksDialer connects through the container's default route, which is the VPN, and refuses what socksAllowed
@@ -313,7 +325,7 @@ func socksHello(c net.Conn) (string, error) {
 		return "", err
 	}
 	if head[0] != 5 {
-		return "", notSocks5{head[0]}
+		return "", notSocks5{head[0], head}
 	}
 	methods := make([]byte, head[1])
 	if _, err := io.ReadFull(c, methods); err != nil {
@@ -374,8 +386,11 @@ func socksHello(c net.Conn) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(p[:])))), nil
 }
 
-// notSocks5: a client that does not speak SOCKS5 at all; first is its first byte.
-type notSocks5 struct{ first byte }
+// notSocks5: a client that does not speak SOCKS5 at all; first is its first byte, got the two bytes read.
+type notSocks5 struct {
+	first byte
+	got   [2]byte
+}
 
 func (e notSocks5) Error() string { return fmt.Sprintf("not SOCKS version 5 (%d)", e.first) }
 
@@ -392,24 +407,18 @@ var (
 // socksWarnEvery: how often the log repeats it for one device.
 const socksWarnEvery = time.Minute
 
-// socksWrongKind: a client that sent something other than SOCKS5 to the SOCKS5 port, most often an app whose proxy
-// was set as http:// instead of socks5://. An HTTP request is answered with an HTTP 400 that says what to set, so
-// the app shows the reason instead of a connection that just closes; the log says it at the normal level, once a
-// minute per device, with how many requests were refused meanwhile.
+// socksWrongKind: a client that sent neither SOCKS5 nor HTTP to the proxy port (an app set to socks4:// or to
+// https://, a proxy spoken to over TLS). The log says it at the normal level, once a minute per device, with how
+// many requests were refused meanwhile.
 func socksWrongKind(c net.Conn, who string, first byte) {
 	_, port, _ := net.SplitHostPort(c.LocalAddr().String())
-	want := "socks5://<this machine's address>:" + port
+	want := "socks5://<this machine's address>:" + port + " or http://<this machine's address>:" + port
 	kind, as := "something that is not SOCKS5", "socks5://"
 	switch {
 	case first == 4:
 		kind, as = "SOCKS4", "socks4://"
 	case first == 0x16:
 		kind, as = "an HTTPS proxy request", "https://"
-	case first >= 'A' && first <= 'Z':
-		kind, as = "an HTTP proxy request", "http://"
-		text := "Coaxial: this port is a SOCKS5 proxy, not an HTTP proxy. Set the app's proxy to " + want +
-			" (socks5:// or socks5h://, not http://).\n"
-		fmt.Fprintf(c, "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(text), text)
 	}
 	socksWarnMu.Lock()
 	w := socksWarned[who]

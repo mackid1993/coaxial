@@ -336,7 +336,7 @@
     playing.forEach(function (p) { devices[p.device] = 1; });
     var nDev = Object.keys(devices).length;
     setText($('#status-summary'), finding ? 'Moving to a better server. Streams are on hold for a moment.' : !vpn.up ? 'The tunnel is down.'
-      : socks ? 'The tunnel is up. Your app\'s proxy: ' + socksURL(socks)
+      : socks ? 'The tunnel is up. Your app\'s proxy: ' + socksURL(socks) + ' or ' + httpURL(socks)
       : !provs.length ? 'The tunnel is up. Add a provider to start watching.'
       : !playing.length ? 'The tunnel is up and nothing is playing.'
       : plural(playing.length, 'stream') + ' playing on ' + plural(nDev, 'device') + '.');
@@ -345,7 +345,7 @@
 
     // Providers (none in SOCKS5 mode: the section is left out)
     $('#socks-box').hidden = !socks;
-    if (socks) setText($('#socks-url'), socksURL(socks));
+    if (socks) { setText($('#socks-url'), socksURL(socks)); setText($('#http-url'), httpURL(socks)); }
     $('#providers-head').hidden = !!socks;
     $('#providers').hidden = !provs.length || !!socks;
     $('#providers-empty').hidden = !!provs.length || !!socks;
@@ -415,16 +415,20 @@
     renderLive();
   }
 
-  // The address an app is given in SOCKS5 mode: this page's host, the SOCKS5 port, and socks5:// in front.
+  // The addresses an app is given in SOCKS5 mode: this page's host and the proxy port, with socks5:// or http://
+  // in front (the same port speaks both).
   function socksURL(port) { return 'socks5://' + location.hostname + ':' + port; }
+  function httpURL(port) { return 'http://' + location.hostname + ':' + port; }
   document.addEventListener('click', function (e) {
-    if (!e.target.closest || !e.target.closest('#socks-copy')) return;
-    var text = $('#socks-url').textContent, ok = false;
+    var btn = e.target.closest && e.target.closest('[data-copy]');
+    if (!btn) return;
+    var box = document.getElementById(btn.getAttribute('data-copy'));
+    var text = box.textContent, ok = false;
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(text).then(function () { toast('Copied ' + text); }, function () { toast('Select the address and copy it', true); });
       return;
     }
-    var r = document.createRange(); r.selectNodeContents($('#socks-url'));
+    var r = document.createRange(); r.selectNodeContents(box);
     var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
     try { ok = document.execCommand('copy'); } catch (x) { ok = false; }
     toast(ok ? 'Copied ' + text : 'Select the address and copy it', !ok);
@@ -1220,7 +1224,7 @@
     add(root, [
       S.socks ? section('SOCKS5 proxy', 'Coaxial runs as a SOCKS5 proxy (MODE=socks5 in the .env file): no IPTV providers and no player login.',
         h('div', { class: 'note', html: icon('info') }, h('span', null, 'Set your app\'s proxy to ', h('code', { text: socksURL(S.socks) }),
-          ', with no username or password. It must start with socks5:// (or socks5h://). A proxy set as http:// or https:// does not work: every request is refused, and the log says so. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. The port is SOCKS_PORT in the .env file, and Docker must publish it too: set PORT_1 to the same port.')))
+          ' if it takes SOCKS5, or to ', h('code', { text: httpURL(S.socks) }), ' if it takes only an HTTP proxy (ffmpeg\'s -http_proxy, many media servers). No username or password. Both are the same port. Through the HTTP one, https:// addresses still work and stay encrypted; type http:// in front of the proxy address, never https://. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. The port is SOCKS_PORT in the .env file, and Docker must publish it too: set PORT_1 to the same port.')))
         : section('Providers', 'Your IPTV services. Each one gets its own local port, and Coaxial opens one connection per channel no matter how many devices watch.',
         m.providers.map(providerCard), addBtn),
 

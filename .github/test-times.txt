@@ -284,6 +284,10 @@ TestHLSTunedAgainAfterPlaylistStoodStillGetsANewSession 3.62
 TestHLSTunedAgainOnAMovingPlaylistKeepsItsSession 4.01
 TestHLSVariantKeepsStatusRow 0.01
 TestHLSVariantPieceQuietServerAskedAgain 8.01
+TestHTTPProxyForwardsAndConnects 0.05
+TestHTTPProxyNotAFullAddress 0.00
+TestHTTPProxyQuietAndRefused 0.46
+TestHTTPProxyRange 0.00
 TestHourlyUpdateCheckWaitsWhilePlaying 100.07
 TestItemSeekWhileOldReadStalls 3.11
 TestKeyFoundUnmarked 0.00

@@ -164,7 +164,10 @@ UI_PORT=8195
 # MODE=socks5 turns Coaxial into a SOCKS5 proxy whose way out is the VPN, with no
 # providers and no player login. Set PORT_1 to the same port as SOCKS_PORT so
 # Docker opens it, and leave out the other PORT_n lines. Your app's proxy is then:
-#   socks5://<this machine's address>:1080      (not http://, not https://)
+#   socks5://<this machine's address>:1080   for an app that takes SOCKS5
+#   http://<this machine's address>:1080     for an app that takes only an HTTP proxy
+# (one port, both kinds; https:// sites still work through http:// and stay
+# encrypted; never type https:// in front of the proxy address)
 # MODE=socks5
 # SOCKS_PORT=1080
 ```
