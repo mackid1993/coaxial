@@ -35,6 +35,13 @@ const (
 	socksHelloWait   = 30 * time.Second // a client must finish its greeting and request within this
 )
 
+// socksQuiet: how long the far end (the provider) may send nothing before the connection is closed, as liveQuiet
+// is for a live channel in IPTV mode and keepIdle for an idle connection there. A connection whose far end went
+// quiet without closing (a VPN server move or restart, a tunnel drop) otherwise held the player until its own
+// timeout (ffmpeg's -rw_timeout can be 90 s), where a closed connection makes it ask again at once. Above the
+// longest pause providers make on a healthy live stream (6 to 12 s). (A variable for the tests.)
+var socksQuiet = liveQuiet * time.Second
+
 // socksPort: the SOCKS5 port when the container runs in SOCKS5 mode, 0 in IPTV mode (set by the launcher from
 // COAXIAL_MODE and COAXIAL_SOCKS_PORT at its start; the SOCKS part is handed the port).
 var socksPort int
@@ -237,13 +244,21 @@ func socksServe(c net.Conn) {
 	socksMu.Unlock()
 	socksTouch()
 	lg.Trace().Str("device", who).Str("to", target).Msgf("SOCKS5: %s connected to %s", who, target)
-	done := make(chan struct{}, 2)
-	go func() { socksCopy(up, c, sc); done <- struct{}{} }()
-	go func() { socksCopy(c, up, sc); done <- struct{}{} }()
-	<-done // either side ended: both are let go (no copy is left waiting on a connection nobody uses)
-	c.Close()
+	down, sent := make(chan struct{}), make(chan error, 1)
+	go func() { socksCopy(c, up, sc, socksQuiet); close(down) }() // the far end to the client
+	go func() { sent <- socksCopy(up, c, sc, 0) }()               // the client to the far end
+	select {
+	case <-down: // the far end ended, went quiet for socksQuiet, or the client is gone
+	case err := <-sent:
+		// The client finished sending (a half-close, RFC 793): the far end is told and its answer still goes
+		// back, until it ends or goes quiet. Closing both here lost answers to clients that half-close.
+		if hc, ok := up.(interface{ CloseWrite() error }); err == nil && ok && hc.CloseWrite() == nil {
+			<-down
+		}
+	}
+	c.Close() // (both are let go: no copy is left waiting on a connection nobody uses)
 	up.Close()
-	<-done
+	<-down
 	socksMu.Lock()
 	delete(socksOpen, sc)
 	socksMu.Unlock()
@@ -262,20 +277,30 @@ var socksDialer = &net.Dialer{Control: func(_, address string, _ syscall.RawConn
 
 var errNotAllowed = errors.New("that address is not allowed through this proxy")
 
-// socksCopy copies from src to dst until either fails or src ends, counting every byte as traffic.
-func socksCopy(dst, src net.Conn, sc *socksConn) {
+// socksCopy copies from src to dst until either fails or src ends, counting every byte as traffic. quiet (0:
+// none): src may send nothing for this long before the copy ends. Returns nil when src ended normally.
+func socksCopy(dst, src net.Conn, sc *socksConn, quiet time.Duration) error {
 	buf := make([]byte, 32<<10)
 	for {
+		if quiet > 0 {
+			src.SetReadDeadline(time.Now().Add(quiet))
+		}
 		n, err := src.Read(buf)
 		if n > 0 {
 			socksTouch()
 			sc.moved.Add(int64(n))
 			if _, werr := dst.Write(buf[:n]); werr != nil {
-				return
+				return werr
 			}
 		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
 		if err != nil {
-			return
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				lg.Debug().Str("device", sc.who).Str("to", sc.to).Msgf("SOCKS5: %s sent nothing to %s for %v; the connection is closed", sc.to, sc.who, quiet)
+			}
+			return err
 		}
 	}
 }

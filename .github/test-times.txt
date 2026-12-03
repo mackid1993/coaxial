@@ -413,6 +413,9 @@ TestShareNoConditionalRequest 0.40
 TestShareNoTempFolder 0.32
 TestSkippedBuild 0.08
 TestSkippedBuildNotDownloaded 0.02
+TestSocksClientGoneLetsGoOfTheFarEnd 0.00
+TestSocksHalfCloseStillGetsTheAnswer 0.10
+TestSocksQuietFarEndIsLetGo 0.90
 TestSocksTrafficHoldsAServerMoveAndSilenceLetsItGo 1.01
 TestSocksWatchLoopWaitsForAQuietSpellOfTraffic 180.07
 TestStatusPageAsksNoProviderWhilePlaying 2.30
