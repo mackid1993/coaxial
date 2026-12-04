@@ -29,8 +29,10 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 [gluetun](https://github.com/qdm12/gluetun) makes the VPN connection and keeps everything else from leaving the
 container. It is the work of Quentin McGaw and is under the MIT license. No copy of it is in Coaxial's image: Coaxial
 downloads gluetun's program from gluetun's own registry when the container runs (see "VPN client updates" in the
-README). In SOCKS5 mode, the HTTP proxy that apps reach as `http://<this machine>:1080` is gluetun's own built-in
-HTTP proxy, which Coaxial turns on and hands those connections to unchanged.
+README). In SOCKS5 mode, the HTTP proxy that apps reach as `http://<this machine>:1080` is gluetun's HTTP proxy
+code, copied unchanged from gluetun commit `e344e62b620c880ec6ea5e8e271832269dbf61ee` into
+`coaxial/third_party/gluetun/httpproxy/` (with this license as `LICENSE` there, and `PROVENANCE.md` saying where it
+came from) and run by Coaxial with its own timeouts.
 
 gluetun's license, word for word:
 

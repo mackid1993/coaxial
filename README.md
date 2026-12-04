@@ -252,11 +252,15 @@ Neither proxy is written for Coaxial. Both are established open-source code, use
   downloads it and refuses to build if one byte differs. It never moves on its own. To take a newer one:
   `go get github.com/things-go/go-socks5@<version or commit>` in `coaxial/`, run the tests, commit.
   Only CONNECT is turned on.
-- **HTTP** is [gluetun](https://github.com/qdm12/gluetun)'s own built-in HTTP proxy (MIT). In this mode Coaxial
-  turns it on by itself (`HTTPPROXY=on`, listening on `127.0.0.1:8888` inside the container, in its stealth mode
-  so no `X-Forwarded-For` with your home address is added). Nothing to set. It is part of the gluetun program
-  Coaxial runs, so it follows the gluetun version (see [VPN client updates](#vpn-client-updates)). Because it
-  uses 8888 inside the container, `SOCKS_PORT` cannot be 8888.
+- **HTTP** is [gluetun](https://github.com/qdm12/gluetun)'s HTTP proxy code (MIT), copied unchanged into
+  `coaxial/third_party/gluetun/httpproxy/` from gluetun commit `e344e62` (its license and a note on where it came
+  from are next to it, in `PROVENANCE.md`). Coaxial runs it itself on `127.0.0.1:8888` inside the container, in its
+  stealth mode (no `X-Forwarded-For` with your home address), rather than turning on the proxy built into the
+  gluetun program: that one closes a kept connection after 3 seconds idle and has no setting for it, so a player
+  that keeps its connection between playlist reloads (ffmpeg) hit `Error reading HTTP response: End of file` on
+  each one. Here a kept connection waits for the next request; a dead one is found by TCP. To take a newer
+  version, copy the same files from a newer gluetun commit unchanged and update the commit in `PROVENANCE.md`.
+  Because it uses 8888 inside the container, `SOCKS_PORT` cannot be 8888.
 
 What Coaxial adds is only the door in front of them, on the one port: the first byte a client sends says which
 proxy it speaks (5 is SOCKS5; a letter, as in `GET` or `CONNECT`, is HTTP and the connection is handed to gluetun's

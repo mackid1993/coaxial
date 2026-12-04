@@ -2,9 +2,13 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -130,38 +134,78 @@ func TestSocksHTTPGluetunNotUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := io.ReadAll(r.Body)
-	if r.StatusCode != 502 || !strings.Contains(string(b), "gluetun") {
+	if r.StatusCode != 502 || !strings.Contains(string(b), "HTTP proxy") {
 		t.Fatalf("%d %q", r.StatusCode, b)
 	}
 }
 
-// In SOCKS5 mode the launcher turns gluetun's HTTP proxy on, inside the container only and without forwarding
-// headers; in IPTV mode it is left as the settings have it.
-func TestSocksModeTurnsOnGluetunsHTTPProxy(t *testing.T) {
+// The gluetun program's own HTTP proxy is never turned on (it would take 127.0.0.1:8888, and its timeouts close a
+// kept connection after 3 s idle): the SOCKS part runs gluetun's proxy code itself.
+func TestSocksModeLeavesGluetunsOwnHTTPProxyOff(t *testing.T) {
 	was := socksPort
 	t.Cleanup(func() { socksPort = was })
 	s := &settings{}
 	if err := s.parse([]byte(`{"player":{},"ui":{"port":8195},"vpn":{"service_provider":"mullvad","type":"wireguard"}}`)); err != nil {
 		t.Fatal(err)
 	}
-	has := func(env []string, kv string) bool {
-		for _, e := range env {
-			if e == kv {
-				return true
-			}
-		}
-		return false
-	}
 	socksPort = 1080
 	env, _, _ := (&launcher{dir: "/config"}).gluetunEnv(s)
-	for _, kv := range []string{"HTTPPROXY=on", "HTTPPROXY_LISTENING_ADDRESS=127.0.0.1:8888", "HTTPPROXY_STEALTH=on", "HTTPPROXY_LOG=off"} {
-		if !has(env, kv) {
-			t.Errorf("SOCKS5 mode: gluetun's environment lacks %s", kv)
+	for _, e := range env {
+		if strings.HasPrefix(e, "HTTPPROXY=on") || strings.HasPrefix(e, "HTTPPROXY_LISTENING_ADDRESS=") {
+			t.Errorf("gluetun's environment has %s", e)
 		}
 	}
-	socksPort = 0
-	env, _, _ = (&launcher{dir: "/config"}).gluetunEnv(s)
-	if has(env, "HTTPPROXY=on") {
-		t.Error("IPTV mode must not turn gluetun's HTTP proxy on")
+}
+
+// End to end through the SOCKS5 port and the real HTTP proxy code: a player keeps its connection between playlist
+// reloads, idle for longer than the gluetun program's 3 s, and its next request goes out on that same connection
+// (no "Error reading HTTP response: End of file"); a chunked answer arrives whole.
+func TestHTTPProxyKeepsAnIdleConnectionForTheNextReload(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits 5 s")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		io.WriteString(w, "#EXTM3U\n")
+	}))
+	defer srv.Close()
+	ln, _ := net.Listen("tcp", "127.0.0.1:0")
+	addr := ln.Addr().String()
+	ln.Close()
+	was := gluetunHTTP
+	gluetunHTTP = addr
+	t.Cleanup(func() { gluetunHTTP = was })
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	httpProxyStart(ctx)
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if c, err := net.Dial("tcp", addr); err == nil {
+			c.Close()
+			break
+		}
+	}
+	px, _ := url.Parse("http://" + socksTestServer(t))
+	tr := &http.Transport{Proxy: http.ProxyURL(px)}
+	defer tr.CloseIdleConnections()
+	for i := 1; i <= 2; i++ {
+		reused := false
+		req, _ := http.NewRequest("GET", srv.URL+"/playlist.m3u8", nil)
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(g httptrace.GotConnInfo) { reused = g.Reused }}))
+		r, err := tr.RoundTrip(req) // (no retry on a closed kept connection, unlike http.Client)
+		if err != nil {
+			t.Fatalf("request %d: %v", i, err)
+		}
+		b, err := io.ReadAll(r.Body)
+		r.Body.Close()
+		if err != nil || string(b) != "#EXTM3U\n" {
+			t.Fatalf("request %d: %q %v", i, b, err)
+		}
+		if i == 2 && !reused {
+			t.Fatal("after 5 s idle the kept connection was closed: a player's next reload would fail")
+		}
+		if i == 1 {
+			time.Sleep(5 * time.Second)
+		}
 	}
 }

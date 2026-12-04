@@ -284,6 +284,7 @@ TestHLSTunedAgainAfterPlaylistStoodStillGetsANewSession 3.62
 TestHLSTunedAgainOnAMovingPlaylistKeepsItsSession 4.01
 TestHLSVariantKeepsStatusRow 0.01
 TestHLSVariantPieceQuietServerAskedAgain 8.01
+TestHTTPProxyKeepsAnIdleConnectionForTheNextReload 5.10
 TestHourlyUpdateCheckWaitsWhilePlaying 100.07
 TestItemSeekWhileOldReadStalls 3.11
 TestKeyFoundUnmarked 0.00
@@ -418,7 +419,7 @@ TestSocksHTTPConnectGoesToGluetun 0.10
 TestSocksHTTPGluetunNotUp 0.10
 TestSocksHTTPGoesToGluetunUnchanged 0.10
 TestSocksHalfCloseStillGetsTheAnswer 0.10
-TestSocksModeTurnsOnGluetunsHTTPProxy 0.10
+TestSocksModeLeavesGluetunsOwnHTTPProxyOff 0.10
 TestSocksQuietFarEndIsKept 1.00
 TestSocksTrafficHoldsAServerMoveAndSilenceLetsItGo 1.01
 TestSocksTunnelSocketOptions 0.10

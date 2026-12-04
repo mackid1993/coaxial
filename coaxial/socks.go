@@ -5,9 +5,10 @@
 // also an HTTP proxy, for apps whose proxy setting takes only http://.
 //
 // Neither proxy is Coaxial's own code. SOCKS5 (RFC 1928, CONNECT only, no login: a home network appliance, like the
-// provider ports) is github.com/things-go/go-socks5, pinned in go.mod. HTTP is gluetun's own HTTP proxy, which the
-// launcher turns on in this mode (HTTPPROXY=on, on 127.0.0.1:8888 inside the container): this port hands it every
-// connection that starts as HTTP, unchanged. What is Coaxial's here is only the door: telling the two apart by the
+// provider ports) is github.com/things-go/go-socks5, pinned in go.mod. HTTP is gluetun's HTTP proxy code, copied
+// unchanged into third_party/gluetun/httpproxy (see PROVENANCE.md there) and run by this part on 127.0.0.1:8888
+// with timeouts fit for players (the gluetun program's own proxy closes a kept connection after 3 s idle and has no
+// setting for it): this port hands it every connection that starts as HTTP, unchanged. What is Coaxial's here is only the door: telling the two apart by the
 // first byte, the rule that no client reaches the container itself, TCP's dead-peer settings on every connection,
 // closing every connection when the VPN changes, and counting the traffic.
 //
@@ -34,6 +35,8 @@ import (
 	"syscall"
 	"time"
 
+	"coaxial/third_party/gluetun/httpproxy"
+
 	socks5 "github.com/things-go/go-socks5"
 )
 
@@ -44,9 +47,34 @@ const (
 	socksHelloWait   = 30 * time.Second // a client must finish its greeting and request within this
 )
 
-// gluetunHTTP: where gluetun's HTTP proxy listens inside the container in this mode (launcher.go turns it on).
-// (A variable for the tests.)
+// gluetunHTTP: where the HTTP proxy (gluetun's code, run by this part: httpProxyStart) listens inside the
+// container. (A variable for the tests.)
 var gluetunHTTP = "127.0.0.1:8888"
+
+// httpHeaderWait: how long a client may take to send a request's heading to the HTTP proxy. There is no read or idle
+// limit beyond it: a kept connection waits for the player's next request (a playlist reload every few seconds), and a
+// dead one is found by TCP (the SOCKS5 port's keepalive settings, on the client's own connection).
+const httpHeaderWait = 10 * time.Second
+
+// httpProxyStart runs gluetun's HTTP proxy code on gluetunHTTP until ctx ends.
+func httpProxyStart(ctx context.Context) {
+	errs := make(chan error, 1)
+	go httpproxy.New(ctx, gluetunHTTP, httpProxyLog{}, true, false, "", "", httpHeaderWait, 0).Run(ctx, errs)
+	go func() {
+		if err := <-errs; err != nil {
+			lg.Error().Msgf("HTTP PROXY NOT STARTED: %s could not be opened (%v)", gluetunHTTP, err)
+		}
+	}()
+}
+
+// httpProxyLog: the HTTP proxy's own messages, to the debug log (a player that hangs up in the middle of an answer,
+// as on every seek, is reported by it as an error).
+type httpProxyLog struct{}
+
+func (httpProxyLog) Debug(s string) { lg.Debug().Msg("HTTP proxy: " + s) }
+func (httpProxyLog) Info(s string)  { lg.Debug().Msg("HTTP proxy: " + s) }
+func (httpProxyLog) Warn(s string)  { lg.Debug().Msg("HTTP proxy: " + s) }
+func (httpProxyLog) Error(s string) { lg.Debug().Msg("HTTP proxy: " + s) }
 
 // How a dead peer is noticed on a tunnel, with what TCP itself offers instead of a timer on silence: keepalive
 // probes after socksKeepAlive.Idle without traffic (a live peer answers them, so an idle tunnel stays open; a dead
@@ -191,6 +219,9 @@ func runSocks(in io.Reader, stop <-chan struct{}) int {
 		inside = &http.Server{Handler: http.HandlerFunc(socksInside), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 		go inside.Serve(iln)
 	}
+	hctx, hstop := context.WithCancel(context.Background())
+	defer hstop()
+	httpProxyStart(hctx)
 	say("ready: SOCKS5 proxy on port %d, out through the VPN", n)
 	go func() {
 		for {
@@ -245,7 +276,7 @@ func socksInside(w http.ResponseWriter, r *http.Request) {
 }
 
 // socksServe takes one client: the first byte says which proxy it speaks. 5 is SOCKS5, served by go-socks5; an
-// uppercase letter is HTTP (GET, CONNECT, ...), handed to gluetun's HTTP proxy unchanged; anything else is
+// uppercase letter is HTTP (GET, CONNECT, ...), handed to the HTTP proxy (gluetun's code) unchanged; anything else is
 // explained in the log (socksWrongKind) and the connection closed.
 func socksServe(c net.Conn) {
 	defer c.Close()
@@ -292,9 +323,9 @@ func socksServe(c net.Conn) {
 	case first[0] >= 'A' && first[0] <= 'Z':
 		up, err := net.DialTimeout("tcp", gluetunHTTP, socksDialWait)
 		if err != nil {
-			msg := "Coaxial: the HTTP proxy (gluetun's) is not answering yet: " + plain(err) + "\n"
+			msg := "Coaxial: the HTTP proxy is not answering yet: " + plain(err) + "\n"
 			fmt.Fprintf(c, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(msg), msg)
-			lg.Debug().Str("device", who).Msgf("HTTP proxy: gluetun's HTTP proxy did not answer for %s: %s", who, plain(err))
+			lg.Debug().Str("device", who).Msgf("HTTP proxy: did not answer for %s: %s", who, plain(err))
 			return
 		}
 		c.SetDeadline(time.Time{})
@@ -353,8 +384,8 @@ func (socksLibLog) Errorf(format string, args ...any) {
 	lg.Debug().Msgf("SOCKS5: "+format, args...)
 }
 
-// socksRelay carries an HTTP client's connection (read from in, c with its first byte in front) to gluetun's HTTP
-// proxy (up) and back, with the standard library's io.Copy, one copy each way. When one side finishes sending, the
+// socksRelay carries an HTTP client's connection (read from in, c with its first byte in front) to the HTTP proxy
+// (up) and back, with the standard library's io.Copy, one copy each way. When one side finishes sending, the
 // other is told with a half-close and the rest of its answer still goes through; when either copy fails, both
 // connections are closed. Traffic is counted by in (socksClient) both ways.
 func socksRelay(in io.Reader, c, up net.Conn, sc *socksConn) {
