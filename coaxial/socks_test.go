@@ -95,6 +95,16 @@ func socksAsk(t *testing.T, proxy string, methods []byte, cmd, atyp byte, addr [
 	return rep[1], c
 }
 
+// SOCKS5 replies (RFC 1928, section 6), as a client reads them.
+const (
+	socksOK           = 0x00
+	socksNotAllowed   = 0x02
+	socksHostUnreach  = 0x04
+	socksRefused      = 0x05
+	socksAddrTypeBad  = 0x08
+	socksNoMethodSeen = 0xff
+)
+
 func socksDomain(name string) []byte { return append([]byte{byte(len(name))}, name...) }
 
 func TestSocksConnectCarriesBytesBothWays(t *testing.T) {
@@ -189,11 +199,11 @@ func TestSocksRefusals(t *testing.T) {
 	if code, _ := socksAsk(t, proxy, []byte{2}, 1, 1, net.ParseIP("127.0.0.1").To4(), echo.Port); code != socksNoMethodSeen {
 		t.Fatalf("a client offering only a login: %#x, want 0xff", code)
 	}
-	if code, _ := socksAsk(t, proxy, []byte{0}, 2, 1, net.ParseIP("127.0.0.1").To4(), echo.Port); code != socksCmdBad {
-		t.Fatalf("BIND: %#x, want command not supported", code)
+	if code, _ := socksAsk(t, proxy, []byte{0}, 2, 1, net.ParseIP("127.0.0.1").To4(), echo.Port); code != socksNotAllowed {
+		t.Fatalf("BIND: %#x, want not allowed (CONNECT only)", code)
 	}
-	if code, _ := socksAsk(t, proxy, []byte{0}, 3, 1, net.ParseIP("127.0.0.1").To4(), echo.Port); code != socksCmdBad {
-		t.Fatalf("UDP ASSOCIATE: %#x, want command not supported", code)
+	if code, _ := socksAsk(t, proxy, []byte{0}, 3, 1, net.ParseIP("127.0.0.1").To4(), echo.Port); code != socksNotAllowed {
+		t.Fatalf("UDP ASSOCIATE: %#x, want not allowed (CONNECT only)", code)
 	}
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")
 	shut := ln.Addr().(*net.TCPAddr).Port
@@ -234,8 +244,9 @@ func TestSocksNeverReachesTheContainerItself(t *testing.T) {
 		atyp byte
 		addr []byte
 	}{{1, net.ParseIP("127.0.0.1").To4()}, {3, socksDomain("localhost")}, {1, net.IPv4zero.To4()}} {
-		if code, _ := socksAsk(t, proxy, []byte{0}, 1, tc.atyp, tc.addr, echo.Port); code != socksNotAllowed {
-			t.Fatalf("% x: %#x, want not allowed", tc.addr, code)
+		if code, c := socksAsk(t, proxy, []byte{0}, 1, tc.atyp, tc.addr, echo.Port); code == socksOK {
+			c.Write([]byte("x"))
+			t.Fatalf("% x: connected; the container itself must never be reached", tc.addr)
 		}
 	}
 }

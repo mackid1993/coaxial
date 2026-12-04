@@ -226,10 +226,14 @@ How it behaves:
 
 - **TCP only.** It offers SOCKS5 CONNECT and HTTP CONNECT and forwarding, which is what apps use for web and
   video traffic. SOCKS5 BIND and UDP are refused.
-- **A far end that goes quiet is let go.** A connection whose server sends nothing for 20 seconds (as on a live
-  channel in the IPTV proxy) is closed, so the app asks again at once instead of waiting out its own timeout.
+- **An idle connection is kept; a dead one is found by TCP.** A connection with nothing moving stays open for as
+  long as the app and the server keep it. A server that has gone away without closing is noticed by TCP itself in
+  about 25 to 30 seconds (keepalive probes and an unacknowledged-data limit), and when the VPN comes back up on a
+  new link every open connection is closed at once, so apps connect again straight away.
 - **No login, like the rest of Coaxial.** Keep the port on your own network and never forward it from the
-  internet. The container itself (127.0.0.1, where the VPN's name service lives) cannot be reached through it.
+  internet. Through SOCKS5 the container itself (127.0.0.1, where the VPN's name service lives) cannot be reached.
+  Through the HTTP proxy, gluetun's own proxy decides; gluetun's control page inside the container still answers
+  only with a key that Coaxial makes up at each start and never shows.
 - **What counts as playing is traffic:** any byte through the proxy in the last 30 seconds. The hourly server
   check and a move to a better server wait until nothing has gone through for about five and a half minutes (30
   seconds plus the usual 5 minutes), a VPN client update for about ten and a half, and each looks again right
@@ -237,6 +241,28 @@ How it behaves:
   it; the app connects again.
 - **The Status view shows the tunnel only.** Where connections go is never listed on the page. The log names
   them at the `everything` level.
+
+### How the proxy is built
+
+Neither proxy is written for Coaxial. Both are established open-source code, used unchanged:
+
+- **SOCKS5** is [go-socks5](https://github.com/things-go/go-socks5) (MIT), the things-go project's maintained
+  version of Armon Dadgar's original `armon/go-socks5`. It is a Go module pinned in `coaxial/go.mod` to release
+  `v0.1.4` (commit `c55bfd8f4a5b`), and `coaxial/go.sum` holds the checksum of that exact source: every build
+  downloads it and refuses to build if one byte differs. It never moves on its own. To take a newer one:
+  `go get github.com/things-go/go-socks5@<version or commit>` in `coaxial/`, run the tests, commit.
+  Only CONNECT is turned on.
+- **HTTP** is [gluetun](https://github.com/qdm12/gluetun)'s own built-in HTTP proxy (MIT). In this mode Coaxial
+  turns it on by itself (`HTTPPROXY=on`, listening on `127.0.0.1:8888` inside the container, in its stealth mode
+  so no `X-Forwarded-For` with your home address is added). Nothing to set. It is part of the gluetun program
+  Coaxial runs, so it follows the gluetun version (see [VPN client updates](#vpn-client-updates)). Because it
+  uses 8888 inside the container, `SOCKS_PORT` cannot be 8888.
+
+What Coaxial adds is only the door in front of them, on the one port: the first byte a client sends says which
+proxy it speaks (5 is SOCKS5; a letter, as in `GET` or `CONNECT`, is HTTP and the connection is handed to gluetun's
+proxy byte for byte); every byte either way counts as traffic for the server picking above; SOCKS5 connections out
+go through a dialer that refuses the container itself; every connection gets the TCP dead-peer settings above;
+and a VPN relink closes them all. See `ACKNOWLEDGMENTS.md` for the authors and licenses.
 
 ## The web page
 

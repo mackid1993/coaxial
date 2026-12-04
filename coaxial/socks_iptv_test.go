@@ -31,20 +31,13 @@ func socksStandIn(t *testing.T, serve func(net.Conn)) *net.TCPAddr {
 	return ln.Addr().(*net.TCPAddr)
 }
 
-func socksShortQuiet(t *testing.T, d time.Duration) {
-	was := socksQuiet
-	socksQuiet = d
-	t.Cleanup(func() { socksQuiet = was })
-}
-
 // A tunnel is never cut for a silence: a far end that pauses longer than any timer the HTTP proxy uses (a live
 // stream between lumps, a keep-alive connection waiting for its next request) keeps its connection, and its next
 // bytes still arrive.
 func TestSocksQuietFarEndIsKept(t *testing.T) {
-	socksShortQuiet(t, 200*time.Millisecond)
 	far := socksStandIn(t, func(c net.Conn) {
 		c.Write([]byte("a"))
-		time.Sleep(1 * time.Second) // (five times socksQuiet)
+		time.Sleep(1 * time.Second)
 		c.Write([]byte("b"))
 	})
 	proxy := socksTestServer(t)
@@ -162,7 +155,7 @@ func TestSocksHalfCloseStillGetsTheAnswer(t *testing.T) {
 	}
 }
 
-// The client hanging up ends both connections at once (nothing waits on the far end for socksQuiet).
+// The client hanging up ends both connections at once (nothing waits on the far end).
 func TestSocksClientGoneLetsGoOfTheFarEnd(t *testing.T) {
 	ended := make(chan struct{})
 	far := socksStandIn(t, func(c net.Conn) {

@@ -5,6 +5,7 @@ go 1.25.0
 require (
 	github.com/prometheus-community/pro-bing v0.9.1
 	github.com/rs/zerolog v1.35.1
+	github.com/things-go/go-socks5 v0.1.4
 )
 
 require (

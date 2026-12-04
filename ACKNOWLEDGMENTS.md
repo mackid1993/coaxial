@@ -29,7 +29,8 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 [gluetun](https://github.com/qdm12/gluetun) makes the VPN connection and keeps everything else from leaving the
 container. It is the work of Quentin McGaw and is under the MIT license. No copy of it is in Coaxial's image: Coaxial
 downloads gluetun's program from gluetun's own registry when the container runs (see "VPN client updates" in the
-README).
+README). In SOCKS5 mode, the HTTP proxy that apps reach as `http://<this machine>:1080` is gluetun's own built-in
+HTTP proxy, which Coaxial turns on and hands those connections to unchanged.
 
 gluetun's license, word for word:
 
@@ -55,6 +56,40 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## go-socks5
+
+In SOCKS5 mode, the SOCKS5 proxy is [go-socks5](https://github.com/things-go/go-socks5), unchanged, as a Go module
+pinned in `coaxial/go.mod` to release v0.1.4 (commit `c55bfd8f4a5b`), with its checksum in `coaxial/go.sum`
+(`coaxial/socks.go` hands it each SOCKS5 client). go-socks5 was written by Armon Dadgar
+([armon](https://github.com/armon)) as `armon/go-socks5`, and is kept up by the
+[things-go](https://github.com/things-go) project (thinkgos and its contributors). Thank you to all of them. It needs
+one Go module that Coaxial already carries, `golang.org/x/net` (BSD-3-Clause, see pro-bing below).
+
+go-socks5's license, word for word:
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2014 Armon Dadgar
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
 ## pro-bing

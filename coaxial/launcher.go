@@ -225,6 +225,12 @@ func (l *launcher) gluetunEnv(s *settings) (env []string, key string, names []st
 		names = append(names, k)
 	}
 	sort.Strings(names)
+	if socksPort > 0 { // SOCKS5 mode: gluetun's own HTTP proxy serves http:// (socks.go hands it those connections)
+		set["HTTPPROXY"] = "on"
+		set["HTTPPROXY_LISTENING_ADDRESS"] = gluetunHTTP // (inside the container only: the SOCKS5 port is the way in)
+		set["HTTPPROXY_STEALTH"] = "on"                  // (no X-Forwarded-For with the client's home address)
+		set["HTTPPROXY_LOG"] = "off"
+	}
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		if _, mine := set[k]; !mine && !strings.HasPrefix(k, "COAXIAL_") {
