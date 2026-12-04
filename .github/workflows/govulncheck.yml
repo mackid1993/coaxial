@@ -1,0 +1,38 @@
+name: Vulnerability check
+
+# govulncheck, the Go team's scanner (pinned below), checks the program against the Go vulnerability database: the
+# modules in coaxial/go.mod and the Go standard library of the image the program is built with (golang:alpine, as
+# in the Dockerfile). It fails only for a vulnerability in code the program actually calls; GitHub then emails the
+# repository's owner. It runs on every push and pull request that touches the program, and every Monday, so a
+# vulnerability published later in code that has not changed is still found. A standard-library one is fixed by
+# building the image again (docker-build.yml takes the newest golang:alpine); a module one by moving that module to
+# the fixed version (Dependabot opens that pull request: .github/dependabot.yml).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'coaxial/**'
+      - '.github/workflows/govulncheck.yml'
+  pull_request:
+  schedule:
+    - cron: '0 6 * * 1' # Mondays, 6:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: govulncheck
+        run: |
+          docker run --rm -e GOTOOLCHAIN=local -v "$PWD:/repo" -w /repo/coaxial golang:alpine sh -c '
+            set -e
+            go version
+            go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+            govulncheck -show verbose ./...'

@@ -1,0 +1,17 @@
+# Dependabot: security fixes only. With "Dependabot alerts" and "Dependabot security updates" turned on in the
+# repository's settings (Settings > Code security), a published vulnerability in a Go module the program uses, or in
+# an action the workflows use, opens a pull request that moves only that dependency to the fixed version. The tests
+# and the vulnerability check run on it, and nothing is merged without the owner. open-pull-requests-limit: 0 turns
+# off routine version bumps, so every pin stays where it is until a security fix needs it moved.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /coaxial
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
