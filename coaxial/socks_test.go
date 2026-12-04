@@ -350,7 +350,7 @@ func TestRunSocksPortTaken(t *testing.T) {
 	}
 }
 
-// An app whose proxy is set as https:// or socks4:// (the port speaks socks5:// and http://) is told why: the log
+// An app whose proxy is set as http://, https:// or socks4:// (the port speaks socks5:// only) is told why: the log
 // says it at the normal level once a minute per device, not per request.
 func TestSocksWrongProtocolIsExplained(t *testing.T) {
 	log := captureLog(t)
@@ -405,5 +405,17 @@ func TestSocksWrongProtocolIsExplained(t *testing.T) {
 	}
 	if lines := wait(1, "WRN", "sent an HTTPS proxy request", "not https://"); len(lines) != 1 {
 		t.Fatalf("an https:// proxy setting must be named in the log:\n%s", log.String())
+	}
+	socksWarnMu.Lock()
+	socksWarned = map[string]*struct {
+		at      time.Time
+		refused int
+	}{}
+	socksWarnMu.Unlock()
+	if got := ask("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n"); got != "" {
+		t.Fatalf("an HTTP proxy request got %q, want the connection closed", got)
+	}
+	if lines := wait(1, "WRN", "sent an HTTP proxy request", "socks5://", "not http://"); len(lines) != 1 {
+		t.Fatalf("an http:// proxy setting must be named in the log:\n%s", log.String())
 	}
 }

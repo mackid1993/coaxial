@@ -104,13 +104,10 @@
       <div id="socks-box" hidden>
         <div class="sec-head"><h2>Proxy address for your app</h2></div>
         <div class="card socks-card">
-          <p class="socks-help">Put one of these in your app's proxy setting exactly as shown, with no username or password. Both are the same port and both leave through the VPN.</p>
+          <p class="socks-help">Put this in your app's proxy setting exactly as shown, with no username or password. Everything through it leaves through the VPN.</p>
           <code class="socks-url" id="socks-url"></code>
           <button type="button" class="btn sm" data-copy="socks-url">Copy</button>
-          <p class="socks-help">SOCKS5: for an app whose proxy setting takes <code>socks5://</code>.</p>
-          <code class="socks-url" id="http-url"></code>
-          <button type="button" class="btn sm" data-copy="http-url">Copy</button>
-          <p class="socks-help">HTTP: for an app that takes only an HTTP proxy (ffmpeg's <code>-http_proxy</code>, many media servers). Addresses that start with <code>https://</code> still work through it and stay encrypted all the way. Type <code>http://</code> in front of the proxy address, never <code>https://</code>.</p>
+          <p class="socks-help">SOCKS5 only: an app set to <code>http://</code> or <code>https://</code> is refused, and the log says why.</p>
         </div>
       </div>
 

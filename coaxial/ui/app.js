@@ -336,7 +336,7 @@
     playing.forEach(function (p) { devices[p.device] = 1; });
     var nDev = Object.keys(devices).length;
     setText($('#status-summary'), finding ? 'Moving to a better server. Streams are on hold for a moment.' : !vpn.up ? 'The tunnel is down.'
-      : socks ? 'The tunnel is up. Your app\'s proxy: ' + socksURL(socks) + ' or ' + httpURL(socks)
+      : socks ? 'The tunnel is up. Your app\'s proxy: ' + socksURL(socks)
       : !provs.length ? 'The tunnel is up. Add a provider to start watching.'
       : !playing.length ? 'The tunnel is up and nothing is playing.'
       : plural(playing.length, 'stream') + ' playing on ' + plural(nDev, 'device') + '.');
@@ -345,7 +345,7 @@
 
     // Providers (none in SOCKS5 mode: the section is left out)
     $('#socks-box').hidden = !socks;
-    if (socks) { setText($('#socks-url'), socksURL(socks)); setText($('#http-url'), httpURL(socks)); }
+    if (socks) setText($('#socks-url'), socksURL(socks));
     $('#providers-head').hidden = !!socks;
     $('#providers').hidden = !provs.length || !!socks;
     $('#providers-empty').hidden = !!provs.length || !!socks;
@@ -415,10 +415,8 @@
     renderLive();
   }
 
-  // The addresses an app is given in SOCKS5 mode: this page's host and the proxy port, with socks5:// or http://
-  // in front (the same port speaks both).
+  // The address an app is given in SOCKS5 mode: this page's host and the proxy port, with socks5:// in front.
   function socksURL(port) { return 'socks5://' + location.hostname + ':' + port; }
-  function httpURL(port) { return 'http://' + location.hostname + ':' + port; }
   document.addEventListener('click', function (e) {
     var btn = e.target.closest && e.target.closest('[data-copy]');
     if (!btn) return;
@@ -1224,7 +1222,7 @@
     add(root, [
       S.socks ? section('SOCKS5 proxy', 'Coaxial runs as a SOCKS5 proxy (MODE=socks5 in the .env file): no IPTV providers and no player login.',
         h('div', { class: 'note', html: icon('info') }, h('span', null, 'Set your app\'s proxy to ', h('code', { text: socksURL(S.socks) }),
-          ' if it takes SOCKS5, or to ', h('code', { text: httpURL(S.socks) }), ' if it takes only an HTTP proxy (ffmpeg\'s -http_proxy, many media servers). No username or password. Both are the same port. Through the HTTP one, https:// addresses still work and stay encrypted; type http:// in front of the proxy address, never https://. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. The port is SOCKS_PORT in the .env file, and Docker must publish it too: set PORT_1 to the same port.')))
+          '. No username or password. The port speaks SOCKS5 only: an app set to http:// or https:// is refused, and the log says why. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. The port is SOCKS_PORT in the .env file, and Docker must publish it too: set PORT_1 to the same port.')))
         : section('Providers', 'Your IPTV services. Each one gets its own local port, and Coaxial opens one connection per channel no matter how many devices watch.',
         m.providers.map(providerCard), addBtn),
 

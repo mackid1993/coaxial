@@ -29,8 +29,7 @@ What it does:
 - **Your provider login stays private.** Players only ever see the login you chose for them.
 - **Set up in a web page.** No files to edit, and a status page that shows what is playing and where the VPN comes out.
 - **Or a SOCKS5 proxy through the VPN.** Set `MODE=socks5` and the same container becomes a SOCKS5 proxy, for apps
-  that want one when your VPN service offers none. Your app's proxy is then `socks5://<this machine>:1080`, or
-  `http://<this machine>:1080` for an app that takes only an HTTP proxy. See
+  that want one when your VPN service offers none. Your app's proxy is then `socks5://<this machine>:1080`. See
   [SOCKS5 mode](#socks5-mode).
 
 ## Use MPEG-TS. HLS is unsupported
@@ -165,10 +164,8 @@ UI_PORT=8195
 # MODE=socks5 turns Coaxial into a SOCKS5 proxy whose way out is the VPN, with no
 # providers and no player login. Set PORT_1 to the same port as SOCKS_PORT so
 # Docker opens it, and leave out the other PORT_n lines. Your app's proxy is then:
-#   socks5://<this machine's address>:1080   for an app that takes SOCKS5
-#   http://<this machine's address>:1080     for an app that takes only an HTTP proxy
-# (one port, both kinds; https:// sites still work through http:// and stay
-# encrypted; never type https:// in front of the proxy address)
+#   socks5://<this machine's address>:1080
+# (SOCKS5 only: an app set to http:// or https:// is refused, and the log says why)
 # MODE=socks5
 # SOCKS_PORT=1080
 ```
@@ -187,26 +184,20 @@ you chose.
 Some apps take a proxy instead of an Xtream login, and many VPN services (Proton VPN among them) offer none of
 their own. With `MODE=socks5`, the same Coaxial image becomes a proxy whose way out is the VPN, with the same VPN
 client, the same server picking and the same web page. There are no providers and no player login in this mode.
-One port serves two kinds of proxy, SOCKS5 and HTTP.
+It speaks SOCKS5 only.
 
-**The address to put in your app (pick the one its proxy setting takes):**
+**The address to put in your app:**
 
 ```
-socks5://<this machine's address>:1080     for an app that takes a SOCKS5 proxy
-http://<this machine's address>:1080       for an app that takes only an HTTP proxy
+socks5://<this machine's address>:1080
 ```
 
-- **SOCKS5:** `socks5://` (or `socks5h://`, which also sends names to look up inside the VPN).
-- **HTTP:** for apps whose proxy setting takes only `http://`. ffmpeg's `-http_proxy` is one: given a `socks5://`
-  address it ignores it and connects directly, outside the VPN, so an app that passes its proxy setting to
-  ffmpeg needs this one. Addresses that start with `https://` still work through it (CONNECT) and stay
-  encrypted all the way; plain `http://` addresses are forwarded.
-- **Never type `https://` in front of the proxy address.** The proxy itself is reached as `http://`; that is
-  not the same as the sites behind it. An `https://` or `socks4://` setting is refused, and the log says so once
-  a minute.
+- **`socks5://`** (or `socks5h://`, which also sends names to look up inside the VPN).
+- **SOCKS5 only.** An app set to `http://`, `https://` or `socks4://` is refused, and the log says so once a minute.
+  There is no HTTP proxy: an app whose proxy setting takes only `http://` needs another proxy.
 - **No username or password.** Leave those fields empty.
-- **The web page shows both.** The Status view shows the exact addresses, each with a `Copy` button, built from
-  the address you opened the page at. Settings shows them too.
+- **The web page shows it.** The Status view shows the exact address with a `Copy` button, built from the address you
+  opened the page at. Settings shows it too.
 
 **Set it up.** In `.env`:
 
@@ -224,16 +215,14 @@ both modes.
 
 How it behaves:
 
-- **TCP only.** It offers SOCKS5 CONNECT and HTTP CONNECT and forwarding, which is what apps use for web and
-  video traffic. SOCKS5 BIND and UDP are refused.
+- **TCP only.** It offers SOCKS5 CONNECT, which is what apps use for web and video traffic. SOCKS5 BIND and UDP
+  are refused.
 - **An idle connection is kept; a dead one is found by TCP.** A connection with nothing moving stays open for as
   long as the app and the server keep it. A server that has gone away without closing is noticed by TCP itself in
   about 25 to 30 seconds (keepalive probes and an unacknowledged-data limit), and when the VPN comes back up on a
   new link every open connection is closed at once, so apps connect again straight away.
 - **No login, like the rest of Coaxial.** Keep the port on your own network and never forward it from the
-  internet. Through SOCKS5 the container itself (127.0.0.1, where the VPN's name service lives) cannot be reached.
-  Through the HTTP proxy, gluetun's own proxy decides; gluetun's control page inside the container still answers
-  only with a key that Coaxial makes up at each start and never shows.
+  internet. The container itself (127.0.0.1, where the VPN's name service lives) cannot be reached through it.
 - **What counts as playing is traffic:** any byte through the proxy in the last 30 seconds. The hourly server
   check and a move to a better server wait until nothing has gone through for about five and a half minutes (30
   seconds plus the usual 5 minutes), a VPN client update for about ten and a half, and each looks again right
@@ -244,29 +233,17 @@ How it behaves:
 
 ### How the proxy is built
 
-Neither proxy is written for Coaxial. Both are established open-source code, used unchanged:
+The proxy is not written for Coaxial: it is [go-socks5](https://github.com/things-go/go-socks5) (MIT), the things-go
+project's maintained version of Armon Dadgar's original `armon/go-socks5`, used unchanged. It is a Go module pinned in
+`coaxial/go.mod` to release `v0.1.4` (commit `c55bfd8f4a5b`), and `coaxial/go.sum` holds the checksum of that exact
+source: every build downloads it and refuses to build if one byte differs. It never moves on its own. To take a newer
+one: `go get github.com/things-go/go-socks5@<version or commit>` in `coaxial/`, run the tests, commit. Only CONNECT is
+turned on.
 
-- **SOCKS5** is [go-socks5](https://github.com/things-go/go-socks5) (MIT), the things-go project's maintained
-  version of Armon Dadgar's original `armon/go-socks5`. It is a Go module pinned in `coaxial/go.mod` to release
-  `v0.1.4` (commit `c55bfd8f4a5b`), and `coaxial/go.sum` holds the checksum of that exact source: every build
-  downloads it and refuses to build if one byte differs. It never moves on its own. To take a newer one:
-  `go get github.com/things-go/go-socks5@<version or commit>` in `coaxial/`, run the tests, commit.
-  Only CONNECT is turned on.
-- **HTTP** (plain `http://` requests and `CONNECT` for `https://`) is [goproxy](https://github.com/elazarl/goproxy)
-  (BSD-3-Clause) by Elazar Leibovich and its contributors, pinned the same way to release `v1.9.5` (commit
-  `d7648b143d82`). It runs inside the SOCKS part, on the client's own connection: no second port and no relay. It is
-  set to change nothing: the client's `Accept-Encoding` passes through and answers are not unpacked, and it does not
-  add `X-Forwarded-For`. A kept connection waits for the player's next request (a playlist reload every few seconds);
-  a dead one is found by TCP. An answer the far end cuts short is cut short for the client too, and the connection
-  is closed, so the client sees it and asks again.
-
-What Coaxial adds is only the door in front of them, on the one port: the first byte a client sends says which
-proxy it speaks (5 is SOCKS5; a letter, as in `GET` or `CONNECT`, is HTTP); both proxies connect out through one
-dialer that goes through the VPN, refuses the container itself and gives every connection the TCP dead-peer settings
-above; every byte either way counts as traffic for the server picking above; a VPN relink closes every connection;
-and the log lines. At the `everything` level the log has one line per HTTP request (host and answer status, never
-the path, which can hold a login) and one line per connection closed (how long, how much, how it ended); an answer
-cut short is a warning at every level. See `ACKNOWLEDGMENTS.md` for the authors and licenses.
+What Coaxial adds is only the door in front of it: a client that does not speak SOCKS5 is refused and told why in the
+log; connections go out through a dialer that goes through the VPN, refuses the container itself and gives every
+connection the TCP dead-peer settings above; every byte either way counts as traffic for the server picking above;
+and a VPN relink closes every connection. See `ACKNOWLEDGMENTS.md` for the authors and license.
 
 ## The web page
 
