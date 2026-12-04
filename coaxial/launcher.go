@@ -89,6 +89,7 @@ type child struct {
 	stopped bool   // stopped on purpose
 	ever    bool   // (the VPN) came up at least once
 	prog    string // (the VPN) the build it runs (its digest, "" for the built-in one)
+	pin     string // (the VPN) the server Coaxial chose and named for this start ("" for none)
 }
 
 type launcher struct {
@@ -136,6 +137,7 @@ type launcher struct {
 	pickTry          string
 	pickLoaded       bool
 	pickBusy         bool
+	retryGen         int // which retry is due: a start, or a newer retry, makes an earlier one void (retryLater)
 }
 
 func configDir() string {
@@ -342,6 +344,56 @@ func (l *launcher) ensureProgram() {
 // programFor: chooseProgram (a variable for the tests, which start a stand-in instead).
 var programFor = (*launcher).chooseProgram
 
+// retryApply: what a retry runs instead of apply, when set (the tests).
+var retryApply func(*launcher)
+
+// retryLater: apply again after retryEvery. Only the newest retry counts: a start, or a later retry, makes it
+// void. Before, every failed start set a timer of its own, so an undone update that started the VPN while a
+// retry was pending left two chains of starts running side by side (two starts 1-2 s apart every 30 s).
+func (l *launcher) retryLater() {
+	l.mu.Lock()
+	l.retryGen++
+	gen := l.retryGen
+	l.mu.Unlock()
+	time.AfterFunc(retryEvery, func() {
+		l.mu.Lock()
+		due := gen == l.retryGen
+		l.mu.Unlock()
+		switch {
+		case !due:
+		case retryApply != nil:
+			retryApply(l)
+		default:
+			l.apply()
+		}
+	})
+}
+
+// dropPin: gluetun stopped before it connected while it was told to use the server Coaxial chose. A server
+// list that no longer has that server refuses it ("the server name specified is not valid"): a newer gluetun
+// brings a newer list, and it writes that list where the build before reads it too. The choice is dropped at
+// once, so the next start lets gluetun choose within the places in the settings, and the next ping round picks
+// again from the list as it is now. dropChoice's 2 minutes are as long as an update's own wait (updateWait), so
+// waiting for it left a good build undone and skipped.
+func (l *launcher) dropPin(pin string) {
+	l.mu.Lock()
+	saved, tried := l.pick.Env == pin, l.pickTry == pin
+	if saved {
+		l.pick = picked{}
+	}
+	if tried {
+		l.pickTry = ""
+	}
+	l.mu.Unlock()
+	if saved {
+		os.Remove(pickFile(l.dir))
+	}
+	if saved || tried {
+		name := strings.TrimPrefix(strings.TrimPrefix(pin, "SERVER_NAMES="), "SERVER_HOSTNAMES=")
+		warn("VPN server: gluetun would not start on the server chosen (%s); letting gluetun choose", name)
+	}
+}
+
 // retryEvery: how soon a VPN that could not start (or a program not yet downloaded) is tried again.
 var retryEvery = 30 * time.Second
 
@@ -377,13 +429,16 @@ func programEnv(defaults, env []string, links string) []string {
 }
 
 func (l *launcher) startVPN(env, names []string, tag string) {
+	l.mu.Lock()
+	l.retryGen++ // (a start now: a retry still pending is void)
+	l.mu.Unlock()
 	os.MkdirAll(filepath.Join(l.dir, "gluetun"), 0o755)
 	prog := programFor(l, tag)
 	if prog.Path == "" { // nothing could be downloaded yet: the page says so, and it is tried again
 		l.mu.Lock()
 		l.vpnNote = downloadingNote
 		l.mu.Unlock()
-		time.AfterFunc(retryEvery, l.apply)
+		l.retryLater()
 		return
 	}
 	links, err := openvpnLinks(prog)
@@ -413,12 +468,20 @@ func (l *launcher) startVPN(env, names []string, tag string) {
 			env = append(kept, "HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE="+string(role))
 		}
 	}
+	pin := "" // the server Coaxial chose (pickOverride), when this start names it
+	l.mu.Lock()
+	for _, kv := range env {
+		if kv != "" && (kv == l.pick.Env || kv == l.pickTry) {
+			pin = kv
+		}
+	}
+	l.mu.Unlock()
 	env = programEnv(prog.Env, env, links)
 	cmd := exec.Command(prog.Path)
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, os.Stdout, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // (what it starts stays in its session: see endSession)
 	say("starting the VPN (gluetun); set from settings.json: %s", strings.Join(names, " "))
-	c := &child{cmd: cmd, done: make(chan struct{}), prog: prog.Digest}
+	c := &child{cmd: cmd, done: make(chan struct{}), prog: prog.Digest, pin: pin}
 	if err := cmd.Start(); err != nil {
 		warn("the VPN program could not be started: %v", err)
 		l.mu.Lock()
@@ -450,8 +513,11 @@ func (l *launcher) startVPN(env, names []string, tag string) {
 		default:
 			// It never connected in this run (most often a setting gluetun refused). The web interface stays up
 			// so the setting can be put right; nothing else runs. Tried again in 30 s, or when settings are saved.
+			if c.pin != "" {
+				l.dropPin(c.pin)
+			}
 			warn("the VPN program stopped before it connected (%v); check the VPN settings. Trying again in 30 s", err)
-			time.AfterFunc(retryEvery, l.apply)
+			l.retryLater()
 		}
 	}()
 }
