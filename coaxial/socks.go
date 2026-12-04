@@ -44,17 +44,20 @@ const (
 
 // How a dead peer is noticed on a tunnel, with what TCP itself offers instead of a timer on silence: keepalive
 // probes after socksKeepAlive.Idle without traffic (a live peer answers them, so an idle tunnel stays open; a dead
-// one is given up after Idle + Interval*Count, about 25 s), and TCP_USER_TIMEOUT for bytes sent that are never
-// acknowledged (without it Linux retries for about 15 minutes). Both ends of every tunnel get both. And when the
-// VPN comes back up on a new link, every tunnel is closed at once (/vpn-changed): their old addresses are gone.
+// one is given up after Idle + Interval*Count, about 25 s), and, on the connection out only, TCP_USER_TIMEOUT for
+// bytes sent that are never acknowledged (without it Linux retries for about 15 minutes). The client's connection
+// gets the keepalive but not TCP_USER_TIMEOUT: Linux also applies that limit while the peer's receive window is
+// closed, so a live client that stops reading for a while (a paused player, a reader ahead of real time) had its
+// tunnel cut after socksUserTimeout although it answered every probe. And when the VPN comes back up on a new
+// link, every tunnel is closed at once (/vpn-changed): their old addresses are gone.
 var socksKeepAlive = net.KeepAliveConfig{Enable: true, Idle: 10 * time.Second, Interval: 5 * time.Second, Count: 3}
 
-const (
-	socksUserTimeout = 30 * time.Second
-	tcpUserTimeout   = 0x12 // TCP_USER_TIMEOUT (linux/tcp.h)
-)
+// socksUserTimeout: TCP_USER_TIMEOUT on the connection out (a variable so a test can shorten it).
+var socksUserTimeout = 30 * time.Second
 
-// socksSockopt sets TCP_USER_TIMEOUT on a socket (a listening one passes it on to every connection it accepts).
+const tcpUserTimeout = 0x12 // TCP_USER_TIMEOUT (linux/tcp.h)
+
+// socksSockopt sets TCP_USER_TIMEOUT on a socket (used for the connection out only; see socksKeepAlive).
 func socksSockopt(c syscall.RawConn) error {
 	var err error
 	if cerr := c.Control(func(fd uintptr) {
@@ -65,9 +68,10 @@ func socksSockopt(c syscall.RawConn) error {
 	return err
 }
 
-// socksListen opens the proxy port with the keepalive and TCP_USER_TIMEOUT above for every client.
+// socksListen opens the proxy port with the keepalive above for every client, and no TCP_USER_TIMEOUT (see
+// socksKeepAlive: a client that pauses its reading must keep its tunnel).
 func socksListen(port int) (net.Listener, error) {
-	lc := net.ListenConfig{KeepAliveConfig: socksKeepAlive, Control: func(_, _ string, c syscall.RawConn) error { return socksSockopt(c) }}
+	lc := net.ListenConfig{KeepAliveConfig: socksKeepAlive}
 	return lc.Listen(context.Background(), "tcp", ":"+strconv.Itoa(port))
 }
 

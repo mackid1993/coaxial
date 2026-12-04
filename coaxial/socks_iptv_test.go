@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -51,8 +52,9 @@ func TestSocksQuietFarEndIsKept(t *testing.T) {
 	}
 }
 
-// Both ends of a tunnel get TCP_USER_TIMEOUT and the keepalive timings, so a dead peer is found by TCP in about
-// 25 s (idle) or 30 s (unacknowledged bytes) instead of minutes, while a live idle one stays.
+// Both ends of a tunnel get the keepalive timings, so a dead peer is found by TCP in about 25 s instead of
+// minutes, while a live idle one stays. The connection out also gets TCP_USER_TIMEOUT (30 s of unacknowledged
+// bytes); the client's connection must not, or a client that pauses its reading loses its tunnel.
 func TestSocksTunnelSocketOptions(t *testing.T) {
 	ln, err := socksListen(0)
 	if err != nil {
@@ -104,9 +106,58 @@ func TestSocksTunnelSocketOptions(t *testing.T) {
 			cnt, _ = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_KEEPCNT)
 			ka, _ = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_KEEPALIVE)
 		})
-		if ut != 30000 || ka != 1 || idle != 10 || intvl != 5 || cnt != 3 {
-			t.Errorf("%s: TCP_USER_TIMEOUT=%d keepalive=%d idle=%d interval=%d count=%d; want 30000 1 10 5 3", name, ut, ka, idle, intvl, cnt)
+		wantUT := []int{0, 30000}[i]
+		if ut != wantUT || ka != 1 || idle != 10 || intvl != 5 || cnt != 3 {
+			t.Errorf("%s: TCP_USER_TIMEOUT=%d keepalive=%d idle=%d interval=%d count=%d; want %d 1 10 5 3", name, ut, ka, idle, intvl, cnt, wantUT)
 		}
+	}
+}
+
+// A client that stops reading for longer than socksUserTimeout (a paused player whose buffers are full) keeps its
+// tunnel and gets the rest of the bytes when it reads again. Linux applies TCP_USER_TIMEOUT while the peer's
+// window is closed, so with that option on the client's connection the proxy cut the tunnel after the limit.
+func TestSocksPausedReaderKeepsTunnel(t *testing.T) {
+	was := socksUserTimeout
+	socksUserTimeout = time.Second
+	t.Cleanup(func() { socksUserTimeout = was })
+	ln, err := socksListen(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	wasAllowed := socksAllowed
+	socksAllowed = func(ip net.IP) bool { return !ip.IsUnspecified() }
+	t.Cleanup(func() { socksAllowed = wasAllowed })
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			go socksServe(c)
+		}
+	}()
+	const total = 256 << 20 // far more than every buffer on the way holds, so the client's window closes
+	var sent atomic.Int64
+	far := socksStandIn(t, func(c net.Conn) {
+		chunk := make([]byte, 64<<10)
+		for sent.Load() < total {
+			n, err := c.Write(chunk)
+			sent.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+		c.Close()
+	})
+	code, c := socksAsk(t, ln.Addr().String(), []byte{0}, 1, 1, net.ParseIP("127.0.0.1").To4(), far.Port)
+	if code != socksOK {
+		t.Fatalf("reply %#x", code)
+	}
+	time.Sleep(4 * socksUserTimeout) // the reader pauses well past the limit
+	if n := sent.Load(); n >= total {
+		t.Fatalf("the far end sent all %d bytes during the pause: the client's window never closed, so the test proves nothing", n)
+	}
+	c.SetDeadline(time.Now().Add(20 * time.Second))
+	got, err := io.Copy(io.Discard, c)
+	if err != nil || got != total {
+		t.Fatalf("after a %v pause the client got %d of %d bytes (%v): the tunnel was cut", 4*socksUserTimeout, got, total, err)
 	}
 }
 
