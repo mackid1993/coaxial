@@ -29,10 +29,7 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 [gluetun](https://github.com/qdm12/gluetun) makes the VPN connection and keeps everything else from leaving the
 container. It is the work of Quentin McGaw and is under the MIT license. No copy of it is in Coaxial's image: Coaxial
 downloads gluetun's program from gluetun's own registry when the container runs (see "VPN client updates" in the
-README). In SOCKS5 mode, the HTTP proxy that apps reach as `http://<this machine>:1080` is gluetun's HTTP proxy
-code, copied unchanged from gluetun commit `e344e62b620c880ec6ea5e8e271832269dbf61ee` into
-`coaxial/third_party/gluetun/httpproxy/` (with this license as `LICENSE` there, and `PROVENANCE.md` saying where it
-came from) and run by Coaxial with its own timeouts.
+README).
 
 gluetun's license, word for word:
 
@@ -92,6 +89,47 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## goproxy
+
+In SOCKS5 mode, the HTTP proxy that apps reach as `http://<this machine>:1080` is
+[goproxy](https://github.com/elazarl/goproxy), unchanged, as a Go module pinned in `coaxial/go.mod` to release v1.9.5
+(commit `d7648b143d82`), with its checksum in `coaxial/go.sum` (`coaxial/socks.go` hands it each HTTP client).
+goproxy was written by Elazar Leibovich ([elazarl](https://github.com/elazarl)) and is kept up by him and its
+contributors. Thank you to all of them. It brings `golang.org/x/net` and `golang.org/x/text` from the Go project
+(BSD-3-Clause).
+
+goproxy's license, word for word:
+
+```
+Copyright (c) 2012 Elazar Leibovich. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Elazar Leibovich. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## pro-bing

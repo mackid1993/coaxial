@@ -7,7 +7,6 @@ FROM golang:alpine AS build
 WORKDIR /src
 COPY go.mod go.sum *.go VERSION bump-version.sh ./
 COPY ui ./ui
-COPY third_party ./third_party
 # The version is the build time (UTC): vYYYY.MM.DD.HHMM. The workflow passes one stamp to every
 # architecture as STAMP; a build made by hand stamps itself.
 ARG STAMP=""

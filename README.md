@@ -252,21 +252,21 @@ Neither proxy is written for Coaxial. Both are established open-source code, use
   downloads it and refuses to build if one byte differs. It never moves on its own. To take a newer one:
   `go get github.com/things-go/go-socks5@<version or commit>` in `coaxial/`, run the tests, commit.
   Only CONNECT is turned on.
-- **HTTP** is [gluetun](https://github.com/qdm12/gluetun)'s HTTP proxy code (MIT), copied unchanged into
-  `coaxial/third_party/gluetun/httpproxy/` from gluetun commit `e344e62` (its license and a note on where it came
-  from are next to it, in `PROVENANCE.md`). Coaxial runs it itself on `127.0.0.1:8888` inside the container, in its
-  stealth mode (no `X-Forwarded-For` with your home address), rather than turning on the proxy built into the
-  gluetun program: that one closes a kept connection after 3 seconds idle and has no setting for it, so a player
-  that keeps its connection between playlist reloads (ffmpeg) hit `Error reading HTTP response: End of file` on
-  each one. Here a kept connection waits for the next request; a dead one is found by TCP. To take a newer
-  version, copy the same files from a newer gluetun commit unchanged and update the commit in `PROVENANCE.md`.
-  Because it uses 8888 inside the container, `SOCKS_PORT` cannot be 8888.
+- **HTTP** (plain `http://` requests and `CONNECT` for `https://`) is [goproxy](https://github.com/elazarl/goproxy)
+  (BSD-3-Clause) by Elazar Leibovich and its contributors, pinned the same way to release `v1.9.5` (commit
+  `d7648b143d82`). It runs inside the SOCKS part, on the client's own connection: no second port and no relay. It is
+  set to change nothing: the client's `Accept-Encoding` passes through and answers are not unpacked, and it does not
+  add `X-Forwarded-For`. A kept connection waits for the player's next request (a playlist reload every few seconds);
+  a dead one is found by TCP. An answer the far end cuts short is cut short for the client too, and the connection
+  is closed, so the client sees it and asks again.
 
 What Coaxial adds is only the door in front of them, on the one port: the first byte a client sends says which
-proxy it speaks (5 is SOCKS5; a letter, as in `GET` or `CONNECT`, is HTTP and the connection is handed to gluetun's
-proxy byte for byte); every byte either way counts as traffic for the server picking above; SOCKS5 connections out
-go through a dialer that refuses the container itself; every connection gets the TCP dead-peer settings above;
-and a VPN relink closes them all. See `ACKNOWLEDGMENTS.md` for the authors and licenses.
+proxy it speaks (5 is SOCKS5; a letter, as in `GET` or `CONNECT`, is HTTP); both proxies connect out through one
+dialer that goes through the VPN, refuses the container itself and gives every connection the TCP dead-peer settings
+above; every byte either way counts as traffic for the server picking above; a VPN relink closes every connection;
+and the log lines. At the `everything` level the log has one line per HTTP request (host and answer status, never
+the path, which can hold a login) and one line per connection closed (how long, how much, how it ended); an answer
+cut short is a warning at every level. See `ACKNOWLEDGMENTS.md` for the authors and licenses.
 
 ## The web page
 

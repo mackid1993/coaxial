@@ -5,12 +5,11 @@
 // also an HTTP proxy, for apps whose proxy setting takes only http://.
 //
 // Neither proxy is Coaxial's own code. SOCKS5 (RFC 1928, CONNECT only, no login: a home network appliance, like the
-// provider ports) is github.com/things-go/go-socks5, pinned in go.mod. HTTP is gluetun's HTTP proxy code, copied
-// unchanged into third_party/gluetun/httpproxy (see PROVENANCE.md there) and run by this part on 127.0.0.1:8888
-// with timeouts fit for players (the gluetun program's own proxy closes a kept connection after 3 s idle and has no
-// setting for it): this port hands it every connection that starts as HTTP, unchanged. What is Coaxial's here is only the door: telling the two apart by the
-// first byte, the rule that no client reaches the container itself, TCP's dead-peer settings on every connection,
-// closing every connection when the VPN changes, and counting the traffic.
+// provider ports) is github.com/things-go/go-socks5, and HTTP (plain requests and CONNECT) is
+// github.com/elazarl/goproxy, both pinned in go.mod. Both go out through the same dialer (socksDialer): the VPN, TCP's
+// dead-peer settings, and never the container itself. An HTTP client is served by goproxy on its own connection,
+// in this process: no relay and no second hop. What is Coaxial's here is only the door: telling the two apart by the
+// first byte, closing every connection when the VPN changes, counting the traffic, and the log lines.
 //
 // What counts as playing here is traffic: any byte relayed either way in the last socksBusy seconds. The
 // launcher's timed work (the hourly server ping round, a move to a better server, a gluetun update) waits, as in
@@ -35,8 +34,7 @@ import (
 	"syscall"
 	"time"
 
-	"coaxial/third_party/gluetun/httpproxy"
-
+	"github.com/elazarl/goproxy"
 	socks5 "github.com/things-go/go-socks5"
 )
 
@@ -47,34 +45,233 @@ const (
 	socksHelloWait   = 30 * time.Second // a client must finish its greeting and request within this
 )
 
-// gluetunHTTP: where the HTTP proxy (gluetun's code, run by this part: httpProxyStart) listens inside the
-// container. (A variable for the tests.)
-var gluetunHTTP = "127.0.0.1:8888"
-
 // httpHeaderWait: how long a client may take to send a request's heading to the HTTP proxy. There is no read or idle
 // limit beyond it: a kept connection waits for the player's next request (a playlist reload every few seconds), and a
-// dead one is found by TCP (the SOCKS5 port's keepalive settings, on the client's own connection).
+// dead one is found by TCP (the keepalive settings below, on the client's own connection).
 const httpHeaderWait = 10 * time.Second
 
-// httpProxyStart runs gluetun's HTTP proxy code on gluetunHTTP until ctx ends.
-func httpProxyStart(ctx context.Context) {
-	errs := make(chan error, 1)
-	go httpproxy.New(ctx, gluetunHTTP, httpProxyLog{}, true, false, "", "", httpHeaderWait, 0).Run(ctx, errs)
-	go func() {
-		if err := <-errs; err != nil {
-			lg.Error().Msgf("HTTP PROXY NOT STARTED: %s could not be opened (%v)", gluetunHTTP, err)
-		}
-	}()
+// httpProxy: the HTTP proxy (goproxy), started once on first use. Clients are handed to it by socksServe through
+// httpConns; it never listens on a port of its own.
+var (
+	httpOnce  sync.Once
+	httpConns = &connQueue{ch: make(chan net.Conn), done: make(chan struct{})}
+)
+
+func httpProxyStart() {
+	httpOnce.Do(func() {
+		srv := &http.Server{Handler: newHTTPProxy(), ReadHeaderTimeout: httpHeaderWait, ErrorLog: log.New(io.Discard, "", 0)}
+		go srv.Serve(httpConns)
+	})
 }
 
-// httpProxyLog: the HTTP proxy's own messages, to the debug log (a player that hangs up in the middle of an answer,
-// as on every seek, is reported by it as an error).
-type httpProxyLog struct{}
+// newHTTPProxy: goproxy with Coaxial's dialer for both kinds of request, nothing rewritten (the client's
+// Accept-Encoding passes and answers are not unpacked), and its messages in Coaxial's log.
+func newHTTPProxy() *goproxy.ProxyHttpServer {
+	px := goproxy.NewProxyHttpServer()
+	px.Logger = goproxyLog{}
+	px.Verbose = true // (its per-request lines go to the log at the everything level; a cut answer is a warning)
+	px.KeepAcceptEncoding = true
+	px.Tr = &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return httpDial(ctx, "", network, addr)
+		},
+		ForceAttemptHTTP2:   false,
+		DisableCompression:  true,
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 15 * time.Second,
+	}
+	px.OnResponse().DoFunc(httpAnswered)
+	px.ConnectDialWithReq = func(r *http.Request, network, addr string) (net.Conn, error) {
+		return httpDial(context.Background(), r.RemoteAddr, network, addr)
+	}
+	return px
+}
 
-func (httpProxyLog) Debug(s string) { lg.Debug().Msg("HTTP proxy: " + s) }
-func (httpProxyLog) Info(s string)  { lg.Debug().Msg("HTTP proxy: " + s) }
-func (httpProxyLog) Warn(s string)  { lg.Debug().Msg("HTTP proxy: " + s) }
-func (httpProxyLog) Error(s string) { lg.Debug().Msg("HTTP proxy: " + s) }
+// httpDial connects for the HTTP proxy through socksDialer (the VPN; never the container itself), within
+// socksDialWait, and returns the connection counted and logged (upConn).
+func httpDial(ctx context.Context, who, network, addr string) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, socksDialWait)
+	defer cancel()
+	if h, _, err := net.SplitHostPort(who); err == nil {
+		who = h
+	}
+	began := time.Now()
+	up, err := socksDialer.DialContext(ctx, network, addr)
+	if err != nil {
+		lg.Debug().Str("device", who).Str("to", addr).Msgf("HTTP proxy: %s could not be connected to %s: %s", orAnyone(who), addr, plain(err))
+		return nil, err
+	}
+	socksTouch()
+	lg.Trace().Str("device", who).Str("to", addr).Int64("ms", time.Since(began).Milliseconds()).Msgf("HTTP proxy: connected to %s", addr)
+	return &upConn{Conn: up, who: who, to: addr, came: time.Now()}, nil
+}
+
+func orAnyone(who string) string {
+	if who == "" {
+		return "a request"
+	}
+	return who
+}
+
+// upConn: a connection the HTTP proxy opened. Bytes either way count as traffic; when it closes, one line says how
+// long it was open, what it carried and how it ended.
+type upConn struct {
+	net.Conn
+	who, to   string
+	came      time.Time
+	in, out   atomic.Int64
+	readErr   atomic.Value // (the first read error other than the end of the stream)
+	closeOnce sync.Once
+}
+
+func (u *upConn) Read(p []byte) (int, error) {
+	n, err := u.Conn.Read(p)
+	if n > 0 {
+		u.in.Add(int64(n))
+		socksTouch()
+	}
+	if err != nil && err != io.EOF && !errors.Is(err, net.ErrClosed) {
+		u.readErr.CompareAndSwap(nil, err.Error())
+	}
+	return n, err
+}
+
+func (u *upConn) Write(p []byte) (int, error) {
+	n, err := u.Conn.Write(p)
+	if n > 0 {
+		u.out.Add(int64(n))
+		socksTouch()
+	}
+	return n, err
+}
+
+func (u *upConn) CloseWrite() error {
+	if hc, ok := u.Conn.(interface{ CloseWrite() error }); ok {
+		return hc.CloseWrite()
+	}
+	return u.Close()
+}
+
+func (u *upConn) CloseRead() error {
+	if hc, ok := u.Conn.(interface{ CloseRead() error }); ok {
+		return hc.CloseRead()
+	}
+	return nil
+}
+
+func (u *upConn) Close() error {
+	err := u.Conn.Close()
+	u.closeOnce.Do(func() {
+		how := "normally"
+		if e, _ := u.readErr.Load().(string); e != "" {
+			how = "on a read error: " + e
+		}
+		ev := lg.Trace()
+		if how != "normally" {
+			ev = lg.Debug()
+		}
+		ev.Str("device", u.who).Str("to", u.to).Float64("s", time.Since(u.came).Seconds()).
+			Float64("mb_in", mb(u.in.Load())).Float64("mb_out", mb(u.out.Load())).
+			Msgf("HTTP proxy: let go of %s (%s)", u.to, how)
+	})
+	return err
+}
+
+// goproxyLog: goproxy's messages into Coaxial's log. Its per-request lines go at the everything level; an answer
+// that could not be passed on whole ("Copied N bytes to client error=..." with an error) is a warning, and its
+// other warnings go to the debug level.
+type goproxyLog struct{}
+
+func (goproxyLog) Printf(format string, v ...any) {
+	msg := strings.TrimSpace(fmt.Sprintf(format, v...))
+	switch {
+	case strings.Contains(msg, "Copied ") && !strings.Contains(msg, "error=<nil>") && clientLeft(msg):
+		lg.Debug().Msg("HTTP proxy: the client hung up before the end of an answer: " + msg) // (a probe that has enough, a seek)
+	case strings.Contains(msg, "Copied ") && !strings.Contains(msg, "error=<nil>"):
+		lg.Warn().Msg("HTTP proxy: an answer was cut off: " + msg)
+	case strings.Contains(msg, "WARN:"):
+		lg.Debug().Msg("HTTP proxy: " + msg)
+	case strings.Contains(msg, "Copied ") && strings.Contains(msg, "error=<nil>"):
+		var n int64
+		if _, err := fmt.Sscanf(msg, "[%d]", &n); err == nil {
+			httpReqs.Delete(n)
+		}
+		lg.Trace().Msg("HTTP proxy: " + msg)
+	case strings.Contains(msg, "Got request") || strings.Contains(msg, "Copying response") || strings.Contains(msg, "Sending request"): // (the address may hold a login: the
+		// answer line below names the host only)
+	default:
+		lg.Trace().Msg("HTTP proxy: " + msg)
+	}
+}
+
+// httpReqs: the client request of each answer being passed on, by goproxy's session number as its lines show it, so
+// a failed copy can be told apart: the client gone (its request's context ended) or the far end cut it.
+var httpReqs sync.Map
+
+// clientLeft: whether the answer a goproxy line names was given up because its client hung up.
+func clientLeft(msg string) bool {
+	var n int64
+	if _, err := fmt.Sscanf(msg, "[%d]", &n); err != nil {
+		return strings.Contains(msg, "context canceled")
+	}
+	v, ok := httpReqs.LoadAndDelete(n)
+	if !ok {
+		return strings.Contains(msg, "context canceled")
+	}
+	return v.(*http.Request).Context().Err() != nil
+}
+
+// httpAnswered: one line per plain HTTP request, at the everything level: the session number goproxy also puts on
+// its own lines, the host (never the path: it can hold a login) and the answer's status and length.
+func httpAnswered(resp *http.Response, ctx *goproxy.ProxyCtx) *http.Response {
+	host, who := "", ""
+	if ctx.Req != nil {
+		host, who = ctx.Req.URL.Host, ctx.Req.RemoteAddr
+		if h, _, err := net.SplitHostPort(who); err == nil {
+			who = h
+		}
+	}
+	if resp == nil {
+		lg.Debug().Str("device", who).Str("to", host).Msgf("HTTP proxy: [%03d] %s %s: no answer (%v)", ctx.Session&0xFFFF, ctx.Req.Method, host, ctx.Error)
+		return resp
+	}
+	if ctx.Req != nil {
+		httpReqs.Store(ctx.Session&0xFFFF, ctx.Req)
+	}
+	lg.Trace().Str("device", who).Str("to", host).Int("status", resp.StatusCode).Int64("length", resp.ContentLength).
+		Msgf("HTTP proxy: [%03d] %s %s answered %d", ctx.Session&0xFFFF, ctx.Req.Method, host, resp.StatusCode)
+	return resp
+}
+
+// connQueue: a listener the HTTP server takes its clients from, handed over by socksServe.
+type connQueue struct {
+	ch   chan net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func (q *connQueue) Accept() (net.Conn, error) {
+	select {
+	case c := <-q.ch:
+		return c, nil
+	case <-q.done:
+		return nil, net.ErrClosed
+	}
+}
+
+func (q *connQueue) put(c net.Conn) {
+	select {
+	case q.ch <- c:
+	case <-q.done:
+		c.Close()
+	}
+}
+
+func (q *connQueue) Close() error   { q.once.Do(func() { close(q.done) }); return nil }
+func (q *connQueue) Addr() net.Addr { return &net.TCPAddr{} }
 
 // How a dead peer is noticed on a tunnel, with what TCP itself offers instead of a timer on silence: keepalive
 // probes after socksKeepAlive.Idle without traffic (a live peer answers them, so an idle tunnel stays open; a dead
@@ -134,10 +331,10 @@ func socksFromEnv() int {
 	}
 	n := defaultSocksPort
 	if v := strings.TrimSpace(os.Getenv("COAXIAL_SOCKS_PORT")); v != "" {
-		if p, ok := port(v).number(); ok && !ownPorts[p] && p != 8888 { // (8888: gluetun's HTTP proxy)
+		if p, ok := port(v).number(); ok && !ownPorts[p] {
 			n = p
 		} else {
-			warn("COAXIAL_SOCKS_PORT=%q cannot be used (a port from 1 to 65535, not 53, 8000, 8888 or 9999): using %d", v, defaultSocksPort)
+			warn("COAXIAL_SOCKS_PORT=%q cannot be used (a port from 1 to 65535, not 53, 8000 or 9999): using %d", v, defaultSocksPort)
 		}
 	}
 	return n
@@ -219,9 +416,7 @@ func runSocks(in io.Reader, stop <-chan struct{}) int {
 		inside = &http.Server{Handler: http.HandlerFunc(socksInside), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 		go inside.Serve(iln)
 	}
-	hctx, hstop := context.WithCancel(context.Background())
-	defer hstop()
-	httpProxyStart(hctx)
+	httpProxyStart()
 	say("ready: SOCKS5 proxy on port %d, out through the VPN", n)
 	go func() {
 		for {
@@ -276,10 +471,9 @@ func socksInside(w http.ResponseWriter, r *http.Request) {
 }
 
 // socksServe takes one client: the first byte says which proxy it speaks. 5 is SOCKS5, served by go-socks5; an
-// uppercase letter is HTTP (GET, CONNECT, ...), handed to the HTTP proxy (gluetun's code) unchanged; anything else is
-// explained in the log (socksWrongKind) and the connection closed.
+// uppercase letter is HTTP (GET, CONNECT, ...), handed to the HTTP proxy (goproxy) as it is, first byte included;
+// anything else is explained in the log (socksWrongKind) and the connection closed.
 func socksServe(c net.Conn) {
-	defer c.Close()
 	who := c.RemoteAddr().String()
 	if h, _, err := net.SplitHostPort(who); err == nil {
 		who = h
@@ -287,12 +481,14 @@ func socksServe(c net.Conn) {
 	c.SetDeadline(time.Now().Add(socksHelloWait)) // (cleared once the client has said where it is going)
 	var first [1]byte
 	if _, err := io.ReadFull(c, first[:]); err != nil {
+		c.Close()
 		return
 	}
 	sc := &socksConn{who: who, came: mono(), ends: [2]net.Conn{c, c}}
 	in := &socksClient{Conn: c, r: io.MultiReader(bytes.NewReader(first[:]), c), sc: sc}
 	switch {
 	case first[0] == 5:
+		defer c.Close()
 		socksOpenAdd(sc)
 		defer socksOpenDel(sc)
 		srv := socks5.NewServer(
@@ -321,21 +517,16 @@ func socksServe(c net.Conn) {
 			lg.Debug().Str("device", who).Msgf("SOCKS5: a request from %s was refused: %s", who, err)
 		}
 	case first[0] >= 'A' && first[0] <= 'Z':
-		up, err := net.DialTimeout("tcp", gluetunHTTP, socksDialWait)
-		if err != nil {
-			msg := "Coaxial: the HTTP proxy is not answering yet: " + plain(err) + "\n"
-			fmt.Fprintf(c, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(msg), msg)
-			lg.Debug().Str("device", who).Msgf("HTTP proxy: did not answer for %s: %s", who, plain(err))
-			return
-		}
-		c.SetDeadline(time.Time{})
-		sc.to, sc.ends[1] = "HTTP proxy", up
+		c.SetDeadline(time.Time{}) // (the HTTP server sets its own wait for the request heading)
+		sc.to = "HTTP proxy"
 		socksOpenAdd(sc)
-		defer socksOpenDel(sc)
+		in.onClose = func() { socksOpenDel(sc) }
 		socksTouch()
-		socksRelay(in, c, up, sc)
+		httpProxyStart()
+		httpConns.put(in)
 	default:
 		socksWrongKind(c, who, first[0])
+		c.Close()
 	}
 }
 
@@ -347,8 +538,27 @@ func socksOpenDel(sc *socksConn) { socksMu.Lock(); delete(socksOpen, sc); socksM
 // connection, so a proxy that half-closes it does (the rest of an answer still goes through).
 type socksClient struct {
 	net.Conn
-	r  io.Reader
-	sc *socksConn
+	r         io.Reader
+	sc        *socksConn
+	onClose   func() // (run once when the connection is closed)
+	closeOnce sync.Once
+}
+
+func (k *socksClient) Close() error {
+	err := k.Conn.Close()
+	k.closeOnce.Do(func() {
+		if k.onClose != nil {
+			k.onClose()
+		}
+	})
+	return err
+}
+
+func (k *socksClient) CloseRead() error {
+	if hc, ok := k.Conn.(interface{ CloseRead() error }); ok {
+		return hc.CloseRead()
+	}
+	return nil
 }
 
 func (k *socksClient) Read(p []byte) (int, error) {
@@ -382,30 +592,6 @@ type socksLibLog struct{}
 
 func (socksLibLog) Errorf(format string, args ...any) {
 	lg.Debug().Msgf("SOCKS5: "+format, args...)
-}
-
-// socksRelay carries an HTTP client's connection (read from in, c with its first byte in front) to the HTTP proxy
-// (up) and back, with the standard library's io.Copy, one copy each way. When one side finishes sending, the
-// other is told with a half-close and the rest of its answer still goes through; when either copy fails, both
-// connections are closed. Traffic is counted by in (socksClient) both ways.
-func socksRelay(in io.Reader, c, up net.Conn, sc *socksConn) {
-	ended := make(chan error, 2)
-	pipe := func(dst io.Writer, src io.Reader, half net.Conn) {
-		_, err := io.Copy(dst, src)
-		if hc, ok := half.(interface{ CloseWrite() error }); !ok || hc.CloseWrite() != nil {
-			half.Close()
-		}
-		ended <- err
-	}
-	go pipe(up, in, up)                                 // the client to gluetun
-	go pipe(&socksClient{Conn: c, r: c, sc: sc}, up, c) // gluetun to the client (counted as it is written)
-	if err := <-ended; err != nil {
-		c.Close() // (a failed side ends it: no copy is left waiting on a connection nobody uses)
-		up.Close()
-	}
-	<-ended
-	c.Close()
-	up.Close()
 }
 
 // socksDialer connects through the container's default route, which is the VPN, and refuses what socksAllowed
