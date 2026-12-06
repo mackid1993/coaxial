@@ -432,7 +432,7 @@
     toast(ok ? 'Copied ' + text : 'Select the address and copy it', !ok);
   });
 
-  var FORMAT_SHORT = { 'MPEG-TS fed from HLS': 'TS from HLS' };
+  var FORMAT_SHORT = { 'MPEG-TS fed from HLS': 'TS from HLS', 'HLS built from MPEG-TS': 'HLS from TS' };
 
   // Durations tick every second between polls so the table feels live.
   function tickClock() {
@@ -946,17 +946,7 @@
         field({ label: 'Connections you bought', path: base + '.connections', value: p.connections, numeric: true, mono: true, placeholder: 'Required',
           hint: 'How many connections your plan allows. Coaxial never opens more than this.', set: function (v) { p.connections = v; } }),
         field({ label: 'Local port', path: base + '.port', value: p.port, numeric: true, mono: true, placeholder: '8095', hint: 'Players reach this provider on this port. Docker must open it too: add it as a PORT_n line in the .env file next to your compose file (or as -p in docker run).', set: function (v) { p.port = v; } }),
-        segmented({ label: 'Live format', path: base + '.live_tv', value: p.live_tv, options: [['ts', 'MPEG-TS', 'good', 'Recommended'], ['hls', 'HLS', 'bad', 'Unsupported']], hint: 'How live channels are sent to players. Use MPEG-TS. HLS is unsupported.', set: function (v) { p.live_tv = v; },
-          before: function (v, from) {
-            if (v !== 'hls') return Promise.resolve(true);
-            return ask('Use HLS for this provider?',
-              ['MPEG-TS is the format Coaxial is built and tested for. HLS is kept as a courtesy for the rare provider or player that offers nothing else, and it comes as it is.',
-                'Coaxial passes HLS along exactly as your provider sends it, changing only the addresses. If it stalls, freezes or will not play, there is nothing to fix on this side: the remedy is MPEG-TS.',
-                'A recorder or player that asks for MPEG-TS is fed from the HLS in whole pieces, a few seconds at a time.'],
-              'Use HLS anyway',
-              'Choose this only if you have no alternative. HLS is unsupported.',
-              from, 'Keep MPEG-TS');
-          } })),
+        segmented({ label: 'Live format', path: base + '.live_tv', value: p.live_tv, options: [['ts', 'MPEG-TS', 'good', 'Recommended'], ['hls', 'HLS']], hint: 'How live channels are sent to players. Your players should ask for the same format.', set: function (v) { p.live_tv = v; } })),
       advancedPanel(p, i),
       h('p', { class: 'err' }));
   }

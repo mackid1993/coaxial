@@ -10,7 +10,7 @@ import (
 
 // Some servers write the address asked for into their error pages ("The requested URL ... was not found").
 // Coaxial passes a provider's error answers on, so the address it asked for, with the real login in it, must
-// not reach the player there: films and the like, live MPEG-TS, HLS playlists.
+// not reach the player there: films and the like, live MPEG-TS, HLS playlists, HLS built from MPEG-TS.
 func TestErrorPageKeepsLoginHidden(t *testing.T) {
 	prov := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")

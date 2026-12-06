@@ -65,7 +65,7 @@ the VPN. It is a proxy, not a player (rule 19).
     player's place). On HLS, where the relay fetches on a player's request, a playlist or piece that
     sends nothing for 8 s (`pieceWait`) is asked for again at once on a new connection and a half-sent
     piece is carried on with a Range. When one path gets a timeout fix, check the same rule on every
-    other path (live MPEG-TS, HLS playlists, HLS pieces, the HLS-to-TS bridge) in the same change. Watch
+    other path (live MPEG-TS, HLS playlists, HLS pieces, the HLS-to-TS bridge, HLS built from TS) in the same change. Watch
     for these log lines; each one is a connection that went quiet: `asked again on a new connection`,
     `stopped part way`, `a channel sent nothing for too long and was closed`.
 15. **Do not stop until the owner's freeze is found in our code.** When he reports freezes, the answer
@@ -95,8 +95,9 @@ the VPN. It is a proxy, not a player (rule 19).
 19. **Pass the stream on.** Coaxial hands a player what the provider sent, when it arrives. It may change a
     stream only for these: sharing one provider connection or session between devices on a channel, turning
     a provider's HLS into MPEG-TS, pointing addresses back at Coaxial and hiding the login, and what an
-    advanced setting a user switched on asks for. It never rewrites timestamps, never makes an HLS playlist
-    of its own, never swaps a session under a player that is only reloading, never delays an answer to steer
+    advanced setting a user switched on asks for, and HLS cut from a `ts` provider's shared MPEG-TS for a
+    player that asks for HLS (`tshls.go`, restored Dec 6, incident 26). It never rewrites timestamps, never
+    holds or paces video, never swaps a session under a player that is only reloading, never delays an answer to steer
     a player, and never asks a provider again for a live MPEG-TS channel in a player's place: when the
     provider ends a channel, or sends nothing for `liveQuiet`, the channel is closed for the devices on it
     and each player reconnects by itself. A player that misbehaves on the provider's own stream is the
@@ -389,6 +390,31 @@ Dates are November 2026. "Commit" is in this repository unless the entry says ot
   leaves the running VPN alone. Copies are kept in `gluetun/programs`; the old `gluetun/bin` is removed.
 - **Lesson:** a downloaded program depends on more than its own file. Read what it needs from the same source it
   came from, at the same time, and check it before stopping anything that works.
+
+### 26. What was proven good is restored, on a VPN that does not stall (Dec 6)
+
+- **Why:** Proton's WireGuard through gluetun stalled TCP silently every minute or so from Nov 12 to Dec 6, so
+  fixes and blame from that time were judged through a broken VPN. On NordVPN no stall was seen in hours. A
+  review of all 247 commits sorted every mechanism into proven good, proven harmful, or Proton-era guesses.
+- **Restored:** HLS cut from MPEG-TS (`tshls.go`), which relied on the removed reconnect: when the provider
+  ends the stream, the playlist answers from the pieces in hand (never `#EXT-X-ENDLIST`), the next reload asks
+  again (after 2, 3, 5 s while refused), numbering runs on with a discontinuity, and what was left is dropped
+  60 s after the stream ended, when the provider's own refusal is passed on. Guards 2 to 6 of Nov 29 (HLS answered
+  with MPEG-TS, two-step redirects, video server cookies, HLS the bridge cannot convert, playlists at any address;
+  all were removed for simplicity, none for a fault). Guard 6 now looks only into answers not typed as video or
+  audio: as it was, it held a film's first bytes when they began "#EXTM3U" (`TestFilmTypedAsVideoIsNotLookedInto`).
+  Movies and episodes are listed on the status page (device, item number, provider, time, MB).
+  HLS as a normal choice (MPEG-TS stays recommended).
+- **Left out on purpose:** `main.go`, the live MPEG-TS path, is byte for byte the Dec 6 build the owner runs.
+  `clockFix` was not restored: no 24/7 loop has been seen on the current path. Guards 1 (non-MPEG-TS live
+  channels) and 7 (the provider's own address when a TS ask is answered with HLS) were not restored, as they sit
+  on that path. Each is in the history (`918fad9`, `8426df7`, `7f693e5`) should a real case show up.
+- **Changed:** the ping round and the gluetun update check run every 3 hours whether or not anything plays
+  (incident 18's spinners were never reproduced and came during Proton); moving the VPN and installing an update
+  still wait for nothing to have played. The status page counts a provider as up when its answers through
+  Coaxial are good (VOD included), since the account read waits while anything plays on any provider.
+- **Still out:** reconnecting in a player's place, `spliceAt`, the replay hold, timestamp rewriting, every pacing
+  or cushion, the learned session renewal and `unchangedWait`, the catch-up clock fix and answer shortcut.
 
 ## Common threads of buffering
 

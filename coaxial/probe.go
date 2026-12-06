@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	probeEvery    = time.Hour              // every server that fits is pinged this often (only while nothing plays)
-	probeInUse    = time.Hour              // (the server in use is pinged in that same round; no rounds in between)
+	probeEvery    = 3 * time.Hour          // every server that fits is pinged this often, playing or not (outside the tunnel)
+	probeInUse    = 3 * time.Hour          // (the server in use is pinged in that same round; no rounds in between)
 	probeCount    = 60                     // pings to each server per round: enough to see loss of a few percent (a round takes about 24 s)
 	probeInUseN   = 20                     // ...and to the one in use, in between
 	probeGap      = 350 * time.Millisecond // between two pings to one server (Proton and NordVPN drop pings sent faster than about 4 a second, which would read as loss)
@@ -462,14 +462,12 @@ func (l *launcher) probeTick(quiet time.Duration) {
 	if s == nil {
 		return
 	}
-	// Nothing is pinged while anything plays or records, nor until nothing has played for quietSpell: the network
-	// is left to the streams, and to a viewer on its way back. The page's button still runs a round at any time.
-	// The one exception is the first round after a start: the page's table of servers would otherwise stay empty
-	// for as long as something plays. It is tried once (last is set whether or not it got answers).
-	first := at.IsZero() && last.IsZero()
-	if quiet < quietSpell && !asked && !first {
-		return
-	}
+	// A round runs every probeEvery whether or not anything plays: its pings leave outside the tunnel (about
+	// 60 KB/s for half a minute), never on the path video comes in by, and the ranking is fresh when playing
+	// stops. Pinging was once blamed for stalls while anything played; that was never reproduced, and it was
+	// blamed during a VPN whose own connections stalled. What does cut a stream, moving the VPN, still waits
+	// for nothing to have played for probeIdle (below). Rounds are kept to every 3 hours, so a VPN provider sees
+	// no scan. The page's button runs a round at any time.
 	if pickKey(s.vpnEnv()) == "" {
 		l.pickDrop()
 		return

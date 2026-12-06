@@ -100,18 +100,17 @@ func TestSocksTrafficHoldsAServerMoveAndSilenceLetsItGo(t *testing.T) {
 	}
 }
 
-// The whole chain in SOCKS5 mode, as it runs: the watch loop (a look every 20 s) asks the SOCKS part, and the
-// hourly ping round and update check wait while bytes go through the proxy in lumps with pauses between them,
-// and run only once nothing has moved for a quiet spell. (Runs about three and a half minutes.)
-func TestSocksWatchLoopWaitsForAQuietSpellOfTraffic(t *testing.T) {
+// The whole chain in SOCKS5 mode, as it runs: the watch loop (a look every 20 s) runs the ping round and the
+// update check while bytes go through the proxy, once each, and not again within the 3 hours they wait.
+// (Runs about a minute and a half.)
+func TestSocksWatchLoopTimedWorkRunsOnItsOwnTimer(t *testing.T) {
 	if testing.Short() {
-		t.Skip("about 210 s")
+		t.Skip("about 90 s")
 	}
 	f := newFakeRegistry(t)
-	oldRegs, oldTry, oldQuiet := registries, tryProgram, quietSpell
-	defer func() { registries, tryProgram, quietSpell = oldRegs, oldTry, oldQuiet }()
+	oldRegs, oldTry := registries, tryProgram
+	defer func() { registries, tryProgram = oldRegs, oldTry }()
 	registries, tryProgram = []registry{f.reg()}, func(string) error { return nil }
-	quietSpell = 50 * time.Second // (five minutes, shortened)
 	send, _ := socksSocket(t)
 	var pings atomic.Int32
 	vrPings(t, func(ip string, _, ping int) (float64, bool) {
@@ -120,7 +119,7 @@ func TestSocksWatchLoopWaitsForAQuietSpellOfTraffic(t *testing.T) {
 	})
 	l := vrPicker(t, true) // (on the best server: nothing to move to)
 	l.vpn, l.vpnUp = &child{ever: true}, true
-	l.probeAt, l.probeInUseAt = time.Now().Add(-2*time.Hour), time.Now().Add(-2*time.Hour) // (a round is due)
+	l.probeAt, l.probeInUseAt = time.Now().Add(-4*time.Hour), time.Now().Add(-4*time.Hour) // (a round is due)
 	asked := func() int {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -129,26 +128,19 @@ func TestSocksWatchLoopWaitsForAQuietSpellOfTraffic(t *testing.T) {
 	go l.watchProgram()
 	defer func() { l.mu.Lock(); l.vpn, l.vpnUp = nil, false; l.mu.Unlock() }() // (the loop then idles)
 
-	// Bytes in lumps every 12 s (a provider's longest usual pause) for 80 s: four looks of the loop.
-	for end := time.Now().Add(80 * time.Second); time.Now().Before(end); time.Sleep(12 * time.Second) {
+	// Bytes in lumps every 12 s (a provider's longest usual pause) for 84 s: four looks of the loop.
+	var n, a int
+	for end, k := time.Now().Add(84*time.Second), 0; time.Now().Before(end); k++ {
 		send()
+		time.Sleep(12 * time.Second)
+		if k == 3 {
+			n, a = int(pings.Load()), asked()
+			if n == 0 || a == 0 {
+				t.Fatalf("bytes go through the proxy and the ping round (%d pings) or the update check (%d asks) did not run: they run playing or not", n, a)
+			}
+		}
 	}
-	if n, a := pings.Load(), asked(); n != 0 || a != 0 {
-		t.Fatalf("bytes went through the proxy all along and %d pings were sent, the registry asked %d time(s)", n, a)
-	}
-	// The traffic stops. It counts as playing for socksBusy more, then the quiet spell runs: nothing before
-	// socksBusy + quietSpell (80 s here).
-	stopped := time.Now()
-	time.Sleep(70 * time.Second)
-	if n, a := pings.Load(), asked(); n != 0 || a != 0 {
-		t.Fatalf("%v after the last byte, %d pings were sent and the registry asked %d time(s): the quiet spell after socksBusy was not waited for",
-			time.Since(stopped).Round(time.Second), n, a)
-	}
-	for end := time.Now().Add(70 * time.Second); (pings.Load() == 0 || asked() == 0) && time.Now().Before(end); {
-		time.Sleep(250 * time.Millisecond)
-	}
-	if pings.Load() == 0 || asked() == 0 {
-		t.Errorf("control: nothing went through the proxy for %v and the ping round (%d pings) or update check (%d asks) never ran",
-			time.Since(stopped).Round(time.Second), pings.Load(), asked())
+	if m, b := int(pings.Load()), asked(); m != n || b != a {
+		t.Errorf("within a minute the ping round sent %d more pings and the registry was asked %d more time(s): both wait 3 hours", m-n, b-a)
 	}
 }

@@ -39,22 +39,19 @@ func playingSocket(t *testing.T) (play func()) {
 	}
 }
 
-// Rule 1: nothing talks over the VPN on a timer while anything plays or records. The launcher's watch loop
-// asked the VPN program's registry (a token and a manifest, through the tunnel) once an hour, and 20 s after
-// every start, whatever was playing. A newer build is installed only after 10 minutes with nothing playing,
-// so asking only then loses nothing. And not the moment the last stream ends either: only once nothing has
-// played for a quiet spell. (Runs about two minutes: the loop looks every 20 s.)
-func TestHourlyUpdateCheckWaitsWhilePlaying(t *testing.T) {
+// The look for a newer VPN program (a token and a manifest from the registry, a few KB through the tunnel) runs
+// every 3 hours whether or not anything plays, and no more often: the first look comes about 20 s after a
+// start, and a recording that goes on is not met with another. Installing one still waits for nothing to have
+// played for idleMinutes (TestAutoUpdateLooksAgainBeforeStoppingTheVPN). (Runs about 50 s: the loop looks
+// every 20 s.)
+func TestUpdateCheckRunsEveryThreeHoursPlayingOrNot(t *testing.T) {
 	if testing.Short() {
-		t.Skip("about 70 s")
+		t.Skip("about 50 s")
 	}
 	f := newFakeRegistry(t)
 	oldRegs, oldTry := registries, tryProgram
 	defer func() { registries, tryProgram = oldRegs, oldTry }()
 	registries, tryProgram = []registry{f.reg()}, func(string) error { return nil }
-	oldQuiet := quietSpell
-	quietSpell = 50 * time.Second // (five minutes, shortened)
-	defer func() { quietSpell = oldQuiet }()
 	play := playingSocket(t)
 	play() // a recording runs
 	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4)}
@@ -68,25 +65,16 @@ func TestHourlyUpdateCheckWaitsWhilePlaying(t *testing.T) {
 	}
 	go l.watchProgram()
 	defer func() { l.mu.Lock(); l.vpn, l.vpnUp = nil, false; l.mu.Unlock() }() // (the loop then idles)
-	time.Sleep(27 * time.Second)
-	if n := asked(); n != 0 {
-		t.Errorf("a recording runs and the registry was asked %d time(s) through the VPN by the hourly check", n)
-	}
-	// The recording ends. Nothing plays, but only just: a viewer may be on its way back. The check waits for a
-	// quiet spell, where it used to ask at the loop's next look or the one after (20 to 40 s on).
-	mu.Lock()
-	channels = map[string]*channel{}
-	mu.Unlock()
-	time.Sleep(45 * time.Second)
-	if n := asked(); n != 0 {
-		t.Errorf("nothing has played for 45 s and the registry was asked %d time(s): the quiet spell (%v here) was not waited for", n, quietSpell)
-	}
-	// Control: once the quiet spell is over, the loop does ask.
-	for end := time.Now().Add(45 * time.Second); asked() == 0 && time.Now().Before(end); {
+	for end := time.Now().Add(30 * time.Second); asked() == 0 && time.Now().Before(end); {
 		time.Sleep(250 * time.Millisecond)
 	}
-	if asked() == 0 {
-		t.Errorf("control: with nothing playing for a quiet spell the hourly check never asked the registry")
+	n := asked()
+	if n == 0 {
+		t.Fatalf("a recording runs and the registry was never asked: the look runs playing or not")
+	}
+	time.Sleep(22 * time.Second) // (another look of the loop)
+	if m := asked(); m != n {
+		t.Errorf("the registry was asked %d more time(s) within a minute: the look comes every %v", m-n, updateEvery)
 	}
 }
 

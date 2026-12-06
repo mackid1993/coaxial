@@ -24,19 +24,65 @@ import (
 
 var errNotHLS = errors.New("not joinable HLS")
 
+// errStream: a playlist was asked for and the answer is MPEG-TS, the video itself (see readList).
+var errStream = errors.New("MPEG-TS where a playlist was asked for")
+
+// streamNote: what the relay's own reader is told then (see playlistRequest and hlsSource).
+const streamNote = "The provider answers this channel's HLS address with MPEG-TS: there is no HLS to make MPEG-TS from.\n"
+
+// readList: readAll for the answer to an ask for a playlist. A provider may answer a channel or a catch-up asked
+// for as HLS with MPEG-TS, the stream itself. Read whole as a playlist, it was read up to the limit and the
+// player was answered 502 seconds later, where a player straight at the provider plays it. Such an answer is
+// told from its start and let go at once (errStream): it is typed as video (or as plain bytes) and does not
+// start as a playlist does, or it starts with two MPEG-TS packets.
+func readList(r *http.Response, limit int64, wait float64) ([]byte, error) {
+	setWait(r, wait)
+	head, n, err := make([]byte, 189), 0, error(nil)
+	for n < len(head) && err == nil {
+		var got int
+		got, err = r.Body.Read(head[n:])
+		n += got
+	}
+	if head = head[:n]; err != nil && err != io.EOF { // (broken off: not a whole answer)
+		r.Body.Close()
+		return nil, err
+	}
+	kind := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	video := (strings.HasPrefix(kind, "video/") || strings.HasPrefix(kind, "application/octet-stream")) &&
+		r.Header.Get("Content-Encoding") == "" && !bytes.Contains(head, []byte("#EXTM3U"))
+	if r.StatusCode == 200 && (video || (n == 189 && head[0] == 0x47 && head[188] == 0x47)) {
+		r.Body.Close()
+		return nil, errStream
+	}
+	if err != nil { // (all of it)
+		r.Body.Close()
+		return head, nil
+	}
+	rest, err := readAll(r, limit-int64(n), wait)
+	return append(head, rest...), err
+}
+
 type playlist struct {
 	seq            int64
 	target, newest float64
 	pieces         []string
 	best           string // the best quality on offer, when the playlist lists qualities
 	ended          bool
+	other          bool // HLS that cannot be joined into MPEG-TS (see otherHLS)
 }
+
+// otherHLS: the refusal for HLS whose pieces cannot be joined end to end into MPEG-TS: its sound is in a playlist
+// of its own, or its pieces are fMP4, parts of a file, or locked. The device that asked for MPEG-TS is sent to
+// the channel's HLS address here instead (live in main.go), which is what the provider has. It used to get
+// video with no sound, without a word, in the first case, and 502 after some seconds in the others.
+func otherHLS() error { return &refused{status: 502, hls: true} }
 
 var (
 	extinfRe = regexp.MustCompile(`^#EXTINF:\s*(\d+(?:\.\d*)?)`)
 	nonDigit = regexp.MustCompile(`\D`)
 	nonNum   = regexp.MustCompile(`[^0-9.]`)
 	bwRe     = regexp.MustCompile(`[:,]BANDWIDTH=(\d+)`)
+	soundRe  = regexp.MustCompile(`(?i)[:,]TYPE=AUDIO(,|$)`)
 )
 
 func readPlaylist(text string) (p playlist, err error) {
@@ -68,8 +114,11 @@ func readPlaylist(text string) (p playlist, err error) {
 			}
 		case strings.HasPrefix(line, "#EXT-X-ENDLIST"):
 			p.ended = true
+		case strings.HasPrefix(line, "#EXT-X-MEDIA:") && soundRe.MatchString(line) && uriInTag.MatchString(line):
+			p.other = true // sound in a playlist of its own: the best quality's pieces alone are video with no sound
 		case strings.HasPrefix(line, "#EXT-X-MAP") || strings.HasPrefix(line, "#EXT-X-BYTERANGE") ||
 			strings.HasPrefix(line, "#EXT-X-KEY") && !strings.Contains(line, "METHOD=NONE"):
+			p.other = true
 			return p, errNotHLS // locked, or not whole MPEG-TS files: cannot be joined end to end
 		case line != "" && !strings.HasPrefix(line, "#"):
 			if rate >= 0 {
@@ -117,10 +166,16 @@ func hlsSource(start, agent string, via http.RoundTripper) source {
 			if err != nil {
 				return "", playlist{}, err
 			}
+			if status == 502 && string(data) == streamNote { // (the channel's HLS address answers with MPEG-TS)
+				return "", playlist{}, errStream
+			}
 			if status != 200 {
 				return "", playlist{}, &refused{status: status}
 			}
 			pl, err := readPlaylist(string(data))
+			if pl.other && err == nil {
+				err = errNotHLS
+			}
 			if err != nil || pl.best == "" {
 				return at, pl, err
 			}
@@ -181,6 +236,12 @@ func hlsSource(start, agent string, via http.RoundTripper) source {
 			}
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if errors.Is(err, errStream) { // no HLS at all: asking again brings none, so the reader is told at once
+				return &refused{status: 502, text: []byte(streamNote)}
+			}
+			if pl.other && !hasLast { // HLS that cannot be joined, seen before anything was handed on
+				return otherHLS()
 			}
 			if err != nil { // no playlist this time: ask again, as a player would (4 tries at start, 9 once playing)
 				misses++
@@ -650,6 +711,53 @@ func rewritePlaylist(text, base string, own *front) (string, error) {
 	return strings.Join(lines, "\n"), nil
 }
 
+// cookiesBack: the cookies an answer sets (h), as a player is given them. base: the address the answer really
+// came from. A video server may set a cookie with a playlist and want it back with every piece. The cookie came
+// with the server's own Path and Domain, which do not match the /__cdn/<scheme>/<server>/ addresses the player
+// asks here, so the player kept it to itself and the piece was refused. Its Path is pointed at the server's
+// addresses here, as a playlist's addresses are (cdnAddress), and its Domain is left out: the player then sends
+// it back for that server's addresses and no other's, and it goes on to the server with the rest of the
+// player's headers. A cookie with no Path gets the one a player works out itself, the folder of the address
+// asked (RFC 6265, 5.1.4). On the provider's own server (own) the addresses keep their paths here, so the Path
+// stays, with the easy login where the provider's stands in it.
+func cookiesBack(h http.Header, base string, own *front) {
+	b, err := url.Parse(base)
+	if err != nil || len(h["Set-Cookie"]) == 0 {
+		return
+	}
+	var out []string
+	for _, c := range h["Set-Cookie"] {
+		parts := strings.Split(c, ";")
+		keep, path := parts[:1:1], ""
+		for _, p := range parts[1:] {
+			k, v, _ := strings.Cut(p, "=")
+			switch strings.ToLower(strings.TrimSpace(k)) {
+			case "domain":
+			case "path":
+				path = strings.TrimSpace(v)
+			default:
+				keep = append(keep, p)
+			}
+		}
+		if !strings.HasPrefix(path, "/") {
+			path = b.EscapedPath()
+			if path = path[:max(strings.LastIndex(path, "/"), 0)]; path == "" {
+				path = "/"
+			}
+		}
+		if own != nil && own.ownServer(b) {
+			path = string(own.hideLogin([]byte(path)))
+		} else if at := cdnAddress(&url.URL{Scheme: b.Scheme, Host: b.Host, Path: "/"}); at != "" {
+			path = strings.TrimSuffix(at, "/") + path
+		} else {
+			out = append(out, c) // (not an address that is given to players: as it came)
+			continue
+		}
+		out = append(out, strings.Join(keep, ";")+"; Path="+path)
+	}
+	h["Set-Cookie"] = out
+}
+
 // send passes an answer on: the server's headers except what belongs to one connection.
 func send(w http.ResponseWriter, status int, h http.Header, data []byte) {
 	for k, vs := range h {
@@ -715,6 +823,7 @@ func servePlaylist(w http.ResponseWriter, status int, h http.Header, data []byte
 	} else if status >= 400 && own != nil {
 		data = own.hideLogin(data) // an error page (see hideLogin)
 	}
+	cookiesBack(h, base, own)
 	send(w, status, h, data)
 	return nil
 }
@@ -788,7 +897,7 @@ func livePlaylist(ctx context.Context, target string, h http.Header, wait float6
 		resp, fin, err := fetchShared(tctx, target, h, w, a, fresh)
 		var data []byte
 		if err == nil {
-			if data, err = readAll(resp, 4<<20, w); err == nil {
+			if data, err = readList(resp, 4<<20, w); err == nil {
 				return resp.StatusCode, resp.Header, unpack(resp.Header, data), fin, nil
 			}
 		}
@@ -913,7 +1022,7 @@ func openChannel(key, target string, h http.Header, renewFrom string, a *askLog)
 		}
 		return s, nil, nil
 	}
-	data, err := readAll(r, 4<<20, playlistWait)
+	data, err := readList(r, 4<<20, playlistWait)
 	return nil, &direct{r.StatusCode, r.Header, unpack(r.Header, data)}, err
 }
 
@@ -1044,7 +1153,38 @@ func sendOn(w http.ResponseWriter, r *http.Request, to string) {
 	answer(w, 302, "", "")
 }
 
+// playlistRequest answers an ask for a playlist (playlistAsk). When the provider answered it with MPEG-TS, the
+// stream itself or by sending the channel on to it (errStream), the player is sent to the same channel's or
+// catch-up's MPEG-TS address here, the address it asked with .ts for .m3u8, where that is passed on as it comes.
+// It is the other way round from a channel asked for as MPEG-TS and answered with HLS (hlsAddress in main.go).
+// The relay's own reader, which makes MPEG-TS from a channel's HLS, is told there is none instead (hlsSource):
+// sent to the MPEG-TS address it would come back to itself. A playlist on another server has no such address,
+// and is refused as before.
 func playlistRequest(w http.ResponseWriter, r *http.Request, rt *route) error {
+	err := playlistAsk(w, r, rt)
+	if !errors.Is(err, errStream) {
+		return err
+	}
+	if isLoop(rt.client) {
+		return &refused{status: 502, text: []byte(streamNote)}
+	}
+	to, query, _ := strings.Cut(rt.orig, "?")
+	if m := chRe.FindStringSubmatch(to); m != nil { // (asked in the channel's folder: the channel's own address)
+		to = m[1]
+	}
+	if cdnRe.MatchString(to) || !strings.HasSuffix(strings.ToLower(to), ".m3u8") {
+		return err
+	}
+	if to = to[:len(to)-5] + ".ts"; query != "" {
+		to += "?" + query
+	}
+	lg.Info().Str("device", rt.client).Str("channel", channelID(to)).Str("provider", rt.f.name).
+		Msg("a provider answered an ask for HLS with MPEG-TS; the player is sent to the MPEG-TS address")
+	sendOn(w, r, to)
+	return nil
+}
+
+func playlistAsk(w http.ResponseWriter, r *http.Request, rt *route) error {
 	provider, uri, orig, port := rt.f.base, rt.uri, rt.orig, rt.f.port
 	mu.Lock()
 	forgetIdle()
@@ -1093,6 +1233,11 @@ func playlistRequest(w http.ResponseWriter, r *http.Request, rt *route) error {
 			mu.Unlock()
 		}
 		return servePlaylist(w, status, hd, data, final, rt.f, film, r)
+	}
+	if rt.f.mode == "ts" { // a ts provider: live HLS is built from the shared MPEG-TS stream
+		if done, err := hlsFromTS(w, r, rt.client, provider, uri, opath, q, port, rt.f); done {
+			return err
+		}
 	}
 	if !chRe.MatchString(opath) && rt.f.catchUpOf(&url.URL{Path: opath, RawQuery: oquery}) != "" {
 		return catchUpPlaylist(w, r, rt, h, opath, oquery, film)
@@ -1272,14 +1417,31 @@ func playlistRequest(w http.ResponseWriter, r *http.Request, rt *route) error {
 	var final string
 	var was *session // the session this one replaced, when it was opened again (for the log line below)
 	for attempt := 1; attempt <= 2; attempt++ {
+		// The playlist is asked for where it really came from last time (final), as a player straight at the
+		// provider does: it follows the provider's redirects once, then reloads the address they led to. A
+		// provider may send a channel on in two steps, and the second step opens a new session each time it is
+		// asked. Only the first step was remembered (loc), so every reload asked the second step again and
+		// opened a session at the provider. Until a playlist has been read, final is the first step itself.
 		mu.Lock()
-		loc := s.loc
+		loc, at := s.loc, s.final
 		mu.Unlock()
+		if at == "" {
+			at = loc
+		}
 		reload := *asked
 		reload.kind, reload.routine = asked.kind+" playlist", true
-		st, hdr, text, fin, err := livePlaylist(ctx, loc, h, 25, &reload)
+		st, hdr, text, fin, err := livePlaylist(ctx, at, h, 25, &reload)
 		if err == nil {
 			status, hd, data, final = st, hdr, text, fin
+		}
+		if errors.Is(err, errStream) { // where the provider sent the channel is MPEG-TS: there is no HLS session
+			mu.Lock()
+			if sessions[key] == s {
+				delete(sessions, key)
+			}
+			delete(hlsRows, who+" "+provider+" "+channelID(uri))
+			mu.Unlock()
+			return err
 		}
 		// The channel was just opened again and the new session's own playlist failed (some providers send a
 		// reopen on to a session whose playlist answers 403). That counts as a refused reopen: the channel is
@@ -1746,7 +1908,7 @@ func catchUpPlaylist(w http.ResponseWriter, r *http.Request, rt *route, h http.H
 		w.WriteHeader(resp.StatusCode)
 		return nil
 	}
-	data, err := readAll(resp, 4<<20, playlistWait)
+	data, err := readList(resp, 4<<20, playlistWait)
 	if err != nil {
 		return err
 	}

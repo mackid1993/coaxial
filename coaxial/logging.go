@@ -208,6 +208,11 @@ func (a *askLog) answered(status int, took time.Duration) {
 	if a == nil {
 		return
 	}
+	if status >= 200 && status < 400 {
+		heard(a.provider, true)
+	} else if status >= 500 || status == 401 || status == 403 || status == 429 {
+		heard(a.provider, false)
+	}
 	if status >= 400 || status < 200 {
 		a.fields(lg.Warn()).Int("status", status).Int64("ms", took.Milliseconds()).
 			Msg(a.who() + " answered " + statusWords(status))
@@ -225,6 +230,9 @@ func (a *askLog) failed(err error, calledOff bool, took time.Duration) {
 	if a == nil {
 		return
 	}
+	if !calledOff {
+		heard(a.provider, false) // (no answer at all)
+	}
 	if calledOff {
 		if !a.routine {
 			a.fields(lg.Debug()).Int64("ms", took.Milliseconds()).Msg(a.who() + ": the request was called off (nobody waits for it any more)")
@@ -241,6 +249,36 @@ func (a *askLog) failed(err error, calledOff bool, took time.Duration) {
 	default:
 		e.Str("reason", pyName(err)).Msg(a.who() + " could not be reached")
 	}
+}
+
+// What each provider last answered, from any request made through it (live, catch-up, movies and episodes,
+// their storage servers, player_api): the status page counts a provider that is serving as up without a
+// login of its own, which is not made while anything plays on any provider.
+var (
+	answersMu sync.Mutex
+	lastGood  = map[string]float64{} // provider name -> mono() of its last 2xx or 3xx answer
+	lastBad   = map[string]float64{} // provider name -> mono() of its last other answer
+)
+
+func heard(provider string, good bool) {
+	if provider == "" {
+		return
+	}
+	answersMu.Lock()
+	if good {
+		lastGood[provider] = mono()
+	} else {
+		lastBad[provider] = mono()
+	}
+	answersMu.Unlock()
+}
+
+// serving: the provider answered well within the last half hour, and nothing worse since.
+func serving(provider string) bool {
+	answersMu.Lock()
+	defer answersMu.Unlock()
+	g, ok := lastGood[provider]
+	return ok && mono()-g <= accountEvery && g >= lastBad[provider]
 }
 
 func statusWords(status int) string {

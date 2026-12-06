@@ -207,7 +207,7 @@ func playerAPI(ctx context.Context, port, extra string) (int, []byte, error) {
 	u := fmt.Sprintf("%s/player_api.php?username=%s&password=%s%s", f.base, url.QueryEscape(f.user), url.QueryEscape(f.pass), extra)
 	ask := func() (int, []byte, error) {
 		r, err := fetch(ctx, u, f.agent(agentOf("")), opts{guardAll: true, wait: headerWait,
-			ask: &askLog{kind: "provider account read for the status page", provider: f.name, background: true}})
+			ask: &askLog{kind: apiKind(extra), provider: f.name, background: true}})
 		if err != nil {
 			return 0, nil, err
 		}
@@ -222,12 +222,23 @@ func playerAPI(ctx context.Context, port, extra string) (int, []byte, error) {
 	return status, data, err
 }
 
+// apiKind: what a background player_api request is, for its log line.
+func apiKind(extra string) string {
+	if strings.Contains(extra, "action=get_live_streams") {
+		return "provider channel-name list for the status page"
+	}
+	return "provider account read for the status page"
+}
+
 func account(port string, wait time.Duration) map[string]any {
 	// Each read is a login to the provider. It is made at most once every accountEvery seconds, and never while
-	// anything plays or records: a provider sees a run of logins during a stream as abuse, and the stream pays.
-	// The page shows the last answer, with its age, in between.
-	busy := len(playingNow()) > 0
+	// anything of THIS provider plays or records: a provider sees a run of logins during a stream as abuse, and
+	// the stream pays. A login to another provider touches none of its streams. The page shows the last answer,
+	// with its age, in between.
+	playingNow() // (notes what plays, per provider: lastPlayedOn)
 	mu.Lock()
+	last := lastPlayedOn[port]
+	busy := last > 0 && mono()-last < 2
 	st := accounts[port]
 	if st == nil {
 		st = &accountState{tried: -1e9}
@@ -241,7 +252,7 @@ func account(port string, wait time.Duration) map[string]any {
 	// one whose player dropped out and is on its way back, found the login made just as it tuned. Such a read
 	// waits until nothing has played for quietSpell, as the launcher's timed work does. The first read after
 	// a start does not wait: the page has nothing to show for the provider until it is made.
-	quiet := st.tried < 0 || lastPlayed == 0 || mono()-lastPlayed >= quietSpell.Seconds()
+	quiet := st.tried < 0 || last == 0 || mono()-last >= quietSpell.Seconds()
 	if !busy && quiet && st.task == nil && mono()-st.tried >= every {
 		st.tried, st.task = mono(), make(chan struct{})
 		go func(done chan struct{}) {
@@ -656,9 +667,9 @@ func statusPage(w http.ResponseWriter, r *http.Request) {
 	if len(good) > 0 {
 		add(`<p class="note">In your player, add an Xtream login with that address and the player login from the settings page.</p>`)
 	}
-	add(`</div><div class="card"><h2>The Live TV setting</h2>Each provider has a Live TV setting on the settings page that says how your players watch its live channels.<ul><li><code>&quot;live_tv&quot;: &quot;ts&quot;</code> Your players use <b>MPEG-TS</b>. This is the format Coaxial is built and tested for. You get the provider&#39;s own stream, and everyone on a channel shares one connection to the provider. A player that asks for HLS instead is given the provider&#39;s own HLS, which the provider counts as a connection of its own.</li><li><code>&quot;live_tv&quot;: &quot;hls&quot;</code> Your players use <b>HLS</b>. HLS is unsupported: it remains for the rare provider or player that offers nothing else, and it comes as it is. Everyone on a channel shares one session at the provider, and a recorder that asks for MPEG-TS is given the same video as your players.</li></ul><p class="note">Use MPEG-TS, and set your players and your playlist manager, if you use one, to match. They have to agree.</p></div>`)
+	add(`</div><div class="card"><h2>The Live TV setting</h2>Each provider has a Live TV setting on the settings page that says how your players watch its live channels.<ul><li><code>&quot;live_tv&quot;: &quot;ts&quot;</code> Your players use <b>MPEG-TS</b> (recommended). You get the provider&#39;s own stream, and everyone on a channel shares one connection to the provider. A player that asks for HLS instead is given HLS cut from that same stream.</li><li><code>&quot;live_tv&quot;: &quot;hls&quot;</code> Your players use <b>HLS</b>, which has had less testing than MPEG-TS. Everyone on a channel shares one session at the provider, and a recorder that asks for MPEG-TS is given the same video as your players.</li></ul><p class="note">Set your players and your playlist manager, if you use one, to the same format. They have to agree.</p></div>`)
 
-	add(`<div class="card"><h2>Playing right now</h2>%s<p class="note">Live channels, and catch-up watched as HLS. Movies, series and other catch-up are not counted.</p></div>`, playing(provName))
+	add(`<div class="card"><h2>Playing right now</h2>%s<p class="note">Live channels, catch-up watched as HLS, and movies and episodes. Other catch-up is not counted.</p></div>`, playing(provName))
 	add(`<div class="card"><h2>Still stuck?</h2>The container keeps one log. Run the command on the machine it runs on, with the name you gave the container.<ul><li><code>docker logs coaxial</code></li><li>Lines with <code>coaxial:</code> in them are this program&#39;s: every provider that was found at the start, and any that was left out and why; who is watching what, when a live channel is opened and closed, how long the provider took to send the first video, and anything that went wrong with a channel; and one <code>access</code> line for every request (never the address asked for).</li><li>Problems are <code>WRN</code> lines: every time a provider answered with an error (such as 403 or 404) or did not answer, and every live channel that got nothing from its provider for 15 s or more. Search for them with <code>docker logs coaxial 2&gt;&amp;1 | grep WRN</code>. How much is written is the Log detail setting.</li><li>The other lines are the VPN&#39;s own. They say whether the tunnel is up and where it comes out.</li></ul></div><footer>Coaxial</footer></main></body></html>`)
 	w.Header().Set("Cache-Control", "no-store")
 	answer(w, map[bool]int{true: 200, false: 503}[working], "text/html; charset=utf-8", o.String())
@@ -689,6 +700,11 @@ func playing(provName map[string]string) string {
 	for _, h := range hlsRows {
 		if now-h.last <= h.keep() {
 			rows = append(rows, row{h.who, h.id, h.port, h.provider, h.format(), hms(h.last - h.first), "-"})
+		}
+	}
+	for who, fl := range films { // movies and episodes (see statusData)
+		if fl.item != "" && (fl.open > 0 || now-fl.last <= 60) {
+			rows = append(rows, row{who, fl.item, fl.port, "", "VOD", hms(now - fl.first), fmt.Sprintf("%.1f MB", float64(fl.bytes)/1048576)})
 		}
 	}
 	for i, x := range rows { // channel names, provider NAMEs

@@ -45,7 +45,31 @@ func FuzzTSReaders(f *testing.F) {
 		lastPCR(b, -1)
 		_ = clock
 		patPMT(b)
+		pickStream(b)
+		pesPTS(b)
 		tableStart(b)
+	})
+}
+
+func FuzzCutter(f *testing.F) {
+	f.Add(seedTS(), uint16(1000))
+	f.Add(seedTS(), uint16(7))
+	f.Fuzz(func(t *testing.T, b []byte, step uint16) {
+		var c tsCutter
+		n := int(step%4000) + 1
+		for i := 0; i < len(b); i += n {
+			for _, s := range c.feed(b[i:min(i+n, len(b))]) {
+				if s.dur <= 0 || len(s.data) == 0 || len(s.data)%188 != 0 {
+					t.Fatalf("piece of %.3f s, %d bytes", s.dur, len(s.data))
+				}
+			}
+			if len(c.buf) > 188+376 || len(c.cur) > segBytes+188 {
+				t.Fatalf("held %d bytes unparsed, %d in the piece", len(c.buf), len(c.cur))
+			}
+		}
+		if s := c.flush(); s != nil && (s.dur <= 0 || len(s.data)%188 != 0) {
+			t.Fatalf("last piece of %.3f s, %d bytes", s.dur, len(s.data))
+		}
 	})
 }
 

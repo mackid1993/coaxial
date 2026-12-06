@@ -38,41 +38,24 @@ What it does:
   that want one when your VPN service offers none. Your app's proxy is then `socks5://<this machine>:1080`. See
   [SOCKS5 mode](#socks5-mode).
 
-## Use MPEG-TS. HLS is unsupported
+## Live format: MPEG-TS or HLS
 
-Coaxial is built and tested for **MPEG-TS**. Set each provider's `Live format` to MPEG-TS and your players to match.
-A live channel is then one plain stream from the provider, shared by every device on it. Nearly every provider
-offers it.
+Each provider's `Live format` is MPEG-TS or HLS; set your players to match. **MPEG-TS is recommended: it has been
+put through its paces.** A live channel is then one plain stream from the provider, shared by every device on it,
+and Coaxial only passes bytes on. Nearly every provider offers it.
 
-**HLS is unsupported.** It remains as a courtesy for the rare provider or player that offers nothing else, and it
-comes as it is. Choose it only when you have no alternative. If it stalls, freezes or will not play, there is
-nothing to fix on Coaxial's side, and reports about it will not be worked on: the remedy is MPEG-TS.
+**HLS is supported, and has had less testing than MPEG-TS.** HLS is a playlist of addresses that the player reads
+again every few seconds, plus a few seconds of video per request, so a proxy has to take part: every address is
+pointed back at Coaxial (so the video stays inside the VPN and your login stays hidden), and the provider's session
+is shared. Coaxial does that much and no more:
 
-**Why.** This is not a verdict on HLS. Straight from a provider to a player, HLS works well. It is a poor fit for
-a proxy, and here is the reason:
-
-- **MPEG-TS is one continuous stream.** A proxy can carry it without understanding it: bytes come in, bytes go
-  out. There is nothing to interpret, so there is very little that can go wrong.
-- **HLS is a conversation.** The player re-reads a playlist every few seconds and asks for each few seconds of
-  video separately. That playlist is a list of addresses, and every one of them has to be rewritten so the player
-  stays inside the VPN. Behind it the provider keeps a session that the proxy has to remember and keep alive.
-- **That puts a proxy inside decisions that belong to the player:** when a playlist that has stopped moving
-  counts as stalled, when to give up and tune again, what to do when a session ends. Every player answers those
-  differently, and a proxy that guesses on its behalf is wrong for some of them. Other relays show the same
-  thing: they either hand HLS to a separate program such as FFmpeg, or carry a large amount of repair code for it.
-
-Coaxial keeps its HLS handling to the minimum a VPN needs: the addresses are pointed back at it, devices on a
-channel share one session, and a session that has died is replaced. The video itself is never touched. If you
-use it anyway, expect this:
-
-- Coaxial passes the provider's playlists and video pieces along exactly as they come, so how it plays is up to
-  the provider and the player.
-- Each device downloads the video pieces for itself. Only the session at the provider is shared.
-- A recorder or player that asks an HLS provider for MPEG-TS gets it a few seconds at a time, as each piece arrives.
-- Keep all the devices on a provider in the format it is set to. A player that asks a MPEG-TS provider for HLS is
-  passed straight to the provider's own HLS, as a connection of its own.
-
-The settings page asks before it switches a provider to HLS and says the same.
+- On an `hls` provider, every device on a channel shares one session at the provider. Each device downloads the
+  video pieces for itself. A recorder or player that asks for MPEG-TS is fed from that same session, each piece
+  handed on whole the moment it arrives.
+- On a `ts` provider, a player that asks for a live channel as HLS gets HLS cut from the channel's one shared
+  MPEG-TS stream, so it costs the provider nothing extra. If the provider drops that stream, the playlist keeps
+  answering with what it has, the stream is asked for again, and the playlist carries on numbered as before.
+- Video is never held back or paced.
 
 ## Read this first: there is no login
 
@@ -267,8 +250,8 @@ so, and warns that finishing setup replaces the file. **Settings** has:
   saving: Coaxial listens on it for 8 seconds and the page tries to reach it from your browser. If that fails, the page
   does not save and tells you to add a `PORT_n` line for it to `.env`. Ports are tried again after a save.
   Each provider needs `Connections you bought`: how many connections your plan allows. Coaxial never opens more than
-  this, and the page does not save a provider without it. `Live format` is MPEG-TS unless you change it; choosing
-  HLS asks first (see [Use MPEG-TS. HLS is unsupported](#use-mpeg-ts-hls-is-unsupported)). Each provider also
+  this, and the page does not save a provider without it. `Live format` is MPEG-TS unless you change it (see
+  [Live format: MPEG-TS or HLS](#live-format-mpeg-ts-or-hls)). Each provider also
   has `Advanced options`, closed until you open it (see below).
 - **VPN.** The service and the connection type. WireGuard takes a private key and addresses. OpenVPN takes a username
   and a password. Then where to connect: countries, cities, regions, servers by hostname and servers by name. All of
@@ -315,7 +298,7 @@ restart the container. If the file is missing at start, Coaxial writes `settings
 | `player` | The login you type into every player. Letters, digits, `-` and `_` only. The username cannot be `live`, `movie`, `series` or `timeshift`. |
 | `providers` | One entry per provider: a name, its address (`http://name` or `https://name`, optionally `:port`, with nothing after it), the login it gave you, the port your players use for it, and `live_tv`. A name is up to 40 letters, digits, spaces, `-`, `.` or `_`, starts with a letter or digit, and is not used by another provider. The provider's username and password cannot contain `/` or a line break. Ports 53, 8000 and 9999 and the web page's port cannot be used. |
 | `connections` | How many connections you bought from this provider: a whole number from 1 to 999. Coaxial never opens more than this (see `stay_under_limit`) and never asks the provider for it. The page does not save a provider without it. A provider without it still runs, but no limit is kept and Status asks you to enter it. An older file with `connections` under `advanced` has it moved here (0 there meant no limit, and turns `stay_under_limit` off). |
-| `live_tv` | `ts`: your players watch live TV as MPEG-TS. Use this. `hls` is for a provider or player that offers nothing else, and is unsupported. |
+| `live_tv` | `ts`: your players watch live TV as MPEG-TS (recommended). `hls`: as HLS, which has had less testing. |
 | `advanced` | Options some providers need, all off but `stay_under_limit`. Left out, the defaults apply. See [Advanced options](#advanced-options-per-provider). |
 | `ui.port` | The port of the web page and of the health check. If left out, `UI_PORT` from `.env` (8195 if that is not set either). If you change it, change `UI_PORT` in `.env` to match. |
 | `ui.log_level` | How much goes into the log: `everything`, `detailed` (also when left out), `normal` or `quiet`. See [The log](#the-log). |
@@ -499,9 +482,9 @@ from, at download, so no gluetun version is assumed:
 - **Mixed formats.** On an `hls` provider, a recorder or player that asks for MPEG-TS is fed from the players' one
   HLS session: each piece is handed on whole the moment it has been fetched. If the provider's pieces start numbering
   their streams afresh (another packager, an advert), they are handed on under the numbers the reader started with,
-  so recorders carry on. The other way round is not converted: on a `ts` provider, a player that asks for a live
-  channel as HLS is passed the provider's own HLS for it, which the provider counts as a connection of its own.
-  Coaxial never makes an HLS playlist itself.
+  so recorders carry on. The other way round: on a `ts` provider, a player that asks for a live channel as HLS gets
+  HLS cut from the channel's shared MPEG-TS stream, at keyframes, about 4 seconds a piece, on the same one provider
+  connection.
 - **A channel the provider only has as HLS.** If a provider answers a channel asked for as MPEG-TS with HLS, Coaxial
   sends the player to that channel's HLS, so the channel plays as it would straight at the provider.
 - **When a provider ends a channel.** Coaxial closes the channel for every device on it, just as the provider's own
