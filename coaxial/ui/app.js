@@ -496,25 +496,36 @@
   };
   function lower(s) { return s.toLowerCase(); }
   // kind: providers, or countries / cities for the service typed in right now.
-  // The servers of the service typed in, narrowed to the places picked: asked for when those change.
-  function serverKey() { var v = S.cur.vpn; return [v.service_provider.trim().toLowerCase(), v.server_countries, v.server_regions, v.server_cities].join('|'); }
+  // The servers of the service typed in that gluetun would connect to with the VPN settings as they stand (every
+  // setting and extra variable that narrows its list counts): asked for again when any of them changes. The
+  // servers named are left out of the ask (they are picked from these lists), and so is anything secret.
+  function serverAsk() {
+    var v = clone(payload(S.cur).vpn);
+    delete v.server_names; delete v.server_hostnames;
+    Object.keys(v).forEach(function (k) { if (/(password|private_key|_set)$/.test(k)) delete v[k]; });
+    Object.keys(v.extra || {}).forEach(function (k) {
+      if (/(password|passphrase|secret|token|private_key|preshared_key|protection_key)$/i.test(k) || /^(server_names|server_name|server_hostnames|server_hostname)$/i.test(k)) delete v.extra[k];
+    });
+    return v;
+  }
+  function serverKey() { return JSON.stringify(serverAsk()); }
   async function loadServers() {
     if (!S.cur || !S.cur.vpn.service_provider.trim()) return;
-    var k = serverKey(), v = S.cur.vpn;
+    var k = serverKey();
     O.servers = O.servers || {};
     if (O.servers[k] || O.serversBusy === k) return;
     O.serversBusy = k;
     try {
-      var r = await api('GET', '/api/vpn/servers?provider=' + encodeURIComponent(v.service_provider.trim()) + '&countries=' + encodeURIComponent(v.server_countries) +
-        '&regions=' + encodeURIComponent(v.server_regions) + '&cities=' + encodeURIComponent(v.server_cities));
-      if (r.ok && r.data) O.servers[k] = r.data;
-    } catch (e) { /* the fields take free text */ }
+      var r = await api('POST', '/api/vpn/servers', serverAsk());
+      O.servers[k] = r.ok && r.data ? r.data : { names: [], hostnames: [] };
+    } catch (e) { O.servers[k] = { names: [], hostnames: [] }; /* the fields take free text */ }
     if (O.serversBusy === k) O.serversBusy = '';
     combos.forEach(function (sync) { sync(); });
   }
   function vpnList(kind) {
     if (kind === 'names' || kind === 'hostnames') {
       var got = ((O.servers || {})[serverKey()] || {})[kind];
+      if (!got) loadServers(); // (a setting changed since the last ask, an extra variable say: ask again)
       return (Array.isArray(got) ? got : []).map(function (x) { x = String(x); return [x, x]; });
     }
     var d = O.data || {}, list = kind === 'providers' ? d.providers : (d[kind] || {})[S.cur.vpn.service_provider.trim().toLowerCase()];

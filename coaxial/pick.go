@@ -47,6 +47,11 @@ func pickKey(env map[string]string) string {
 		return ""
 	}
 	key := []string{service, strings.ToLower(env["VPN_TYPE"]), env["SERVER_COUNTRIES"], env["SERVER_REGIONS"], env["SERVER_CITIES"]}
+	for _, k := range []string{"SERVER_CATEGORIES", "ISP", "SERVER_NUMBER", "OPENVPN_PROTOCOL"} { // (only when set, so
+		if v := strings.TrimSpace(env[k]); v != "" { // a choice made before these counted is kept)
+			key = append(key, k+"="+v)
+		}
+	}
 	var only []string
 	for k, v := range env {
 		if strings.HasSuffix(k, "_ONLY") && isOn(v) {
@@ -57,25 +62,18 @@ func pickKey(env map[string]string) string {
 	return strings.ToLower(strings.Join(append(key, only...), "|"))
 }
 
+// slowCategory: a category some services use, in place of gluetun's flags, for a server that is slower by design
+// (NordVPN's Double VPN enters in one country and leaves in another; Onion Over VPN goes through Tor).
+func slowCategory(c string) bool {
+	return oneOf(c, []string{"double vpn", "onion over vpn"})
+}
+
 // candidatesFrom: the service's servers that fit the settings, every one of them, each with its addresses.
-// gluetun's own rules are kept (a place, the connection type, and every "..._ONLY" setting that is on);
-// beyond those, the kinds of server that are slower by design (secure core, Tor, free, multihop) are left
-// out unless the settings ask for them.
+// Only servers gluetun would connect to with these settings (selection.accepts, the same rule as the page's
+// lists); beyond that, the kinds of server that are slower by design (secure core, Tor, free, multihop, and
+// the categories of slowCategory) are left out unless the settings ask for them.
 func candidatesFrom(list []serverEntry, env map[string]string) []candidate {
-	in := func(key string) map[string]bool {
-		m := map[string]bool{}
-		for _, s := range strings.Split(env[key], ",") {
-			if s = strings.ToLower(strings.TrimSpace(s)); s != "" {
-				m[s] = true
-			}
-		}
-		return m
-	}
-	countries, regions, cities := in("SERVER_COUNTRIES"), in("SERVER_REGIONS"), in("SERVER_CITIES")
-	kind := strings.ToLower(strings.TrimSpace(env["VPN_TYPE"]))
-	if kind == "" {
-		kind = "openvpn" // gluetun's own default
-	}
+	sel := selectionFrom(env)
 	at := map[string]int{}
 	var out []candidate
 	for _, s := range list {
@@ -83,19 +81,14 @@ func candidatesFrom(list []serverEntry, env map[string]string) []candidate {
 			has bool
 			key string
 		}{{s.SecureCore, "SECURE_CORE_ONLY"}, {s.Tor, "TOR_ONLY"}, {s.Free, "FREE_ONLY"}, {s.MultiHop, "MULTIHOP_ONLY"}}
-		wanted := []struct {
-			has bool
-			key string
-		}{{s.Stream, "STREAM_ONLY"}, {s.PortForward, "PORT_FORWARD_ONLY"}, {s.Owned, "OWNED_ONLY"}}
-		ok := (s.VPN == "" || strings.ToLower(s.VPN) == kind) &&
-			(len(countries) == 0 || countries[strings.ToLower(s.Country)]) &&
-			(len(regions) == 0 || regions[strings.ToLower(s.Region)]) &&
-			(len(cities) == 0 || cities[strings.ToLower(s.City)])
+		ok := sel.accepts(s, true) // (only what gluetun would connect to)
 		for _, f := range special {
 			ok = ok && f.has == isOn(env[f.key])
 		}
-		for _, f := range wanted {
-			ok = ok && (f.has || !isOn(env[f.key]))
+		for _, c := range s.Categories { // the same kinds where a service marks them only by category
+			if slowCategory(c) && (len(sel.categories) == 0 || !oneOf(c, sel.categories)) {
+				ok = false
+			}
 		}
 		c := candidate{name: s.ServerName, env: "SERVER_NAMES=" + s.ServerName}
 		if s.ServerName == "" {

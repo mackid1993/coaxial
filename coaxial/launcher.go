@@ -1136,6 +1136,13 @@ type serverEntry struct {
 	PortForward bool     `json:"port_forward"`
 	Owned       bool     `json:"owned"`
 	IPs         []string `json:"ips"` // the server's addresses, pinged to rank it (probe.go)
+	// what else gluetun's own filter goes by (serverfilter.go)
+	ISP        string   `json:"isp"`
+	Number     int      `json:"number"`
+	Categories []string `json:"categories"`
+	TCP        bool     `json:"tcp"`
+	UDP        bool     `json:"udp"`
+	Dedicated  bool     `json:"dedicated"`
 }
 
 // optionsServers: every service's servers as last read (set whole by readOptions, never changed after).
@@ -1157,10 +1164,44 @@ func (l *launcher) apiOptions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, l.optionsNow())
 }
 
-// apiServers: one service's servers by name and by hostname, for the page's lists; narrowed to the
-// countries, regions and cities picked so far (there can be thousands otherwise).
+// apiServers: one service's servers by name and by hostname, for the page's lists. POST with the page's VPN
+// settings as they stand (saved or not): only the servers gluetun would connect to with them, by the same rule
+// as the server picker (selection.accepts), whatever setting or extra variable narrows the list. GET (older
+// pages): narrowed to the countries, regions and cities given.
 func (l *launcher) apiServers(w http.ResponseWriter, r *http.Request) {
 	l.optionsNow()
+	if r.Method == "POST" {
+		var v vpnSettings
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&v); err != nil {
+			writeJSON(w, 400, map[string]any{"ok": false, "message": "The VPN settings could not be read"})
+			return
+		}
+		env := (&settings{VPN: v}).vpnEnv()
+		sel := selectionFrom(env)
+		optionsMu.Lock()
+		list := optionsServers[strings.ToLower(strings.TrimSpace(env["VPN_SERVICE_PROVIDER"]))]
+		optionsMu.Unlock()
+		sets := [2]map[string]bool{{}, {}}
+		for _, s := range list {
+			if !sel.accepts(s, false) {
+				continue
+			}
+			for i, v := range [2]string{s.ServerName, s.Hostname} {
+				if v != "" {
+					sets[i][v] = true
+				}
+			}
+		}
+		out := [2][]string{{}, {}}
+		for i := range sets {
+			for v := range sets[i] {
+				out[i] = append(out[i], v)
+			}
+			sort.Strings(out[i])
+		}
+		writeJSON(w, 200, map[string]any{"names": out[0], "hostnames": out[1]})
+		return
+	}
 	q := r.URL.Query()
 	picked := func(key string) map[string]bool {
 		m := map[string]bool{}
