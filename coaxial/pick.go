@@ -214,13 +214,17 @@ func (l *launcher) pickStatus() map[string]any {
 	}
 	if !l.probeAt.IsZero() && l.probeKey == key {
 		st["checked_at"] = l.probeAt.UTC().Format(time.RFC3339)
-		for _, p := range l.probeList {
+		var cur *probeResult
+		for i, p := range l.probeList {
 			if p.env == l.pick.Env {
-				st["now"] = p
+				st["now"], cur = p, &l.probeList[i]
 			}
 		}
 		if len(l.probeList) > 0 {
 			st["best"] = l.probeList[0].Name
+			if asGood(cur, &l.probeList[0]) { // (as good as the top one: no other server is shown as better)
+				st["best"] = cur.Name
+			}
 		}
 	}
 	if l.better != nil {

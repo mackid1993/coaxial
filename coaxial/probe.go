@@ -26,17 +26,18 @@ import (
 const (
 	probeEvery    = time.Hour              // every server that fits is pinged this often (only while nothing plays)
 	probeInUse    = time.Hour              // (the server in use is pinged in that same round; no rounds in between)
-	probeCount    = 10                     // pings to each server per round
-	probeInUseN   = 5                      // ...and to the one in use, in between
-	probeGap      = 250 * time.Millisecond // between two pings to one server (Proton drops pings sent faster than about 5 a second)
+	probeCount    = 60                     // pings to each server per round: enough to see loss of a few percent (a round takes about 24 s)
+	probeInUseN   = 20                     // ...and to the one in use, in between
+	probeGap      = 350 * time.Millisecond // between two pings to one server (Proton and NordVPN drop pings sent faster than about 4 a second, which would read as loss)
+	probeTieMS    = 2.0                    // ms: servers this close, with the same loss, are as good as each other
 	probeWait     = 3 * time.Second        // a round ends after this, answered or not
 	probeMark     = 0xca6c                 // gluetun's mark for the VPN's own packets: they leave outside the tunnel
 	probeFloorFor = 24 * time.Hour         // a server's lowest ping over this long is taken as its distance
 	probeIdle     = 5 * time.Minute        // nothing playing for this long before the VPN is moved by itself (as long as quietSpell)
 	probeCloser   = 15.0                   // ms: a server that answers this much sooner, two rounds running, is better
-	probeBadLoss  = 10.0                   // percent of pings lost, two rounds running: the server is bad
+	probeBadLoss  = 5.0                    // percent of pings lost, two rounds running: the server is bad
 	probeSkipFor  = time.Hour              // a server that would not connect is left out this long
-	probeParallel = 64                     // servers pinged at once, at most
+	probeParallel = 1024                   // addresses pinged at once, at most (every server of a city in one go: a round takes as long as one server's pings)
 )
 
 // switchWait: how long a new server has to connect before the VPN goes back to the one before.
@@ -55,20 +56,27 @@ type probeResult struct {
 	lossy  bool
 }
 
-// score: lower is better. A bad server or one losing pings always comes after one that is not.
-func (p probeResult) score() float64 { return p.Median + 2*p.Jitter }
+// lossStep: the loss a server is ranked by, in steps of 2%: one stray ping in a hundred is not a real difference.
+func (p probeResult) lossStep() float64 { return math.Floor(p.Loss / 2) }
 
+// rankProbes: least loss first (a bad server always last), then the quickest answer.
 func rankProbes(list []probeResult) {
 	sort.SliceStable(list, func(i, j int) bool {
 		a, b := list[i], list[j]
 		if a.Bad != b.Bad {
 			return !a.Bad
 		}
-		if a.Loss != b.Loss {
-			return a.Loss < b.Loss
+		if a.lossStep() != b.lossStep() {
+			return a.lossStep() < b.lossStep()
 		}
-		return a.score() < b.score()
+		return a.Median < b.Median
 	})
+}
+
+// asGood: cur is as good as best (the same loss step and within probeTieMS): it stays, and it is what the page
+// shows as best, so servers that only differ by the noise of a round never take turns at the top.
+func asGood(cur, best *probeResult) bool {
+	return cur != nil && best != nil && !cur.Bad && cur.lossStep() <= best.lossStep() && cur.Median-best.Median < probeTieMS
 }
 
 // pingIP sends count pings to ip from outside the tunnel and returns the answer times of those answered.
@@ -77,7 +85,8 @@ var pingIP = func(ctx context.Context, ip string, count int) (rtts []time.Durati
 	if err != nil {
 		return nil, 0, err
 	}
-	p.Count, p.Interval, p.Timeout = count, probeGap, probeWait
+	// (pro-bing's Timeout is the whole run: every ping's turn, then probeWait for the last answers)
+	p.Count, p.Interval, p.Timeout = count, probeGap, time.Duration(count)*probeGap+probeWait
 	p.SetPrivileged(true)
 	p.SetMark(probeMark)
 	p.InterfaceName = outsideInterface()
@@ -214,7 +223,7 @@ func (l *launcher) probeServers(cands []candidate, count int) []probeResult {
 			}
 			r.Floor, r.Busy = f.ms, math.Max(0, r.Median-f.ms)
 		}
-		r.lossy = r.Loss >= probeBadLoss
+		r.lossy = r.Loss >= probeBadLoss && g.sent-len(g.rtts) >= 3 // (one or two stray pings never count)
 		r.Bad = r.lossy && l.probeLossy[c.name]
 		l.probeLossy[c.name] = r.lossy
 		out = append(out, r)
@@ -354,7 +363,7 @@ func betterWhy(best, cur *probeResult, chosen bool) string {
 		return ""
 	case !chosen || cur == nil:
 		return "no server is chosen yet for these settings"
-	case best.env == cur.env:
+	case best.env == cur.env || asGood(cur, best):
 		return ""
 	case cur.Bad:
 		return fmt.Sprintf("%s has been losing pings (%.0f%% in the last round)", cur.Name, cur.Loss)
