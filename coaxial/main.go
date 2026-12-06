@@ -1044,10 +1044,11 @@ func failed(w http.ResponseWriter, err error) {
 }
 
 // live: path is "/ts" (the provider's own MPEG-TS) or "/hls" (MPEG-TS made from the channel's HLS).
-// tuneWatch: what a player got in the first tuneWatchFor seconds after it asked for a channel, logged once: seconds
-// of video (by the stream's clock) in hand at 2, 5 and 10 s, the lowest spare video (video sent minus time since
-// the first video went out) and the longest pause between sends. A spinner just after a tune shows here as spare
-// video at or below zero. It only reads what was already sent; nothing waits on it.
+// tuneWatch: what a player was sent in the first tuneWatchFor seconds after it asked for a channel, logged once:
+// seconds of video (by the stream's clock) sent by 2, 5 and 10 s, the lowest lead (video sent minus time since the
+// first video went out) and the longest pause between sends. These are facts about delivery, not about the player:
+// Coaxial cannot see a player's buffer, and a player that fills a buffer before it starts (as most do) holds more
+// than the lead. It only reads what was already sent; nothing waits on it.
 type tuneWatch struct {
 	done            bool
 	pid             int
@@ -1103,25 +1104,22 @@ func (tw *tuneWatch) see(data []byte, rd *reader, provider string) {
 		if low == 1e9 {
 			low = 0
 		}
-		ev := lg.Info()
-		if low <= 0.5 {
-			ev = lg.Warn()
-		}
-		ev.Str("device", rd.who).Str("channel", rd.id).Str("provider", provider).Float64("video_at_2s", round1(tw.at2)).
-			Float64("video_at_5s", round1(tw.at5)).Float64("video_at_10s", round1(tw.at10)).Float64("lowest_spare_s", round1(low)).
+		lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", provider).Float64("video_at_2s", round1(tw.at2)).
+			Float64("video_at_5s", round1(tw.at5)).Float64("video_at_10s", round1(tw.at10)).Float64("lowest_lead_s", round1(low)).
 			Float64("lowest_at_s", round1(tw.lowAt)).Float64("longest_pause_s", round1(tw.gap)).Float64("pause_at_s", round1(tw.gapAt)).
-			Msgf("tune: %s had %.1f s of video at 2 s, %.1f at 5 s, %.1f at 10 s; lowest spare %.1f s (at %.0f s); longest pause %.1f s (at %.0f s)",
+			Msgf("tune: %s was sent %.1f s of video by 2 s, %.1f by 5 s, %.1f by 10 s; delivery's lowest lead over real time %.1f s (at %.0f s); longest wait between sends %.1f s (at %.0f s)",
 				rd.who, tw.at2, tw.at5, tw.at10, low, tw.lowAt, tw.gap, tw.gapAt)
 	}
 }
 
 // viewWatch: a reader of live MPEG-TS, watched for as long as it stays (tuneWatch covers only its first seconds).
 // It only counts and logs: nothing about what is sent, or when, depends on it. The count is the one tuneWatch
-// keeps: the seconds of video sent to the player, by the stream's own clock, less the seconds gone by since the
-// first of it went out. A player that plays from the first video on has that much left; one that starts nearer
-// the newest video has less, so the number is the most a player can have, not what it has.
-//   - When the count is at or under zero as new video is about to go out, the player had nothing left while it
-//     waited: a warning says for how long, and how long the wait for that video was.
+// keeps, the lead: the seconds of video sent to the player, by the stream's own clock, less the seconds gone by
+// since the first of it went out. It is a fact about delivery, not the player's buffer, which Coaxial cannot see:
+// a player that fills a buffer before it starts (as most do) holds more than the lead, one that jumps to the
+// newest video less. So a lead at zero is not a stall; only the player's screen says that.
+//   - When the lead is at or under zero as new video is about to go out, delivery fell behind real time: one
+//     plain line (not a warning) says by how much, and how long the wait for that video was.
 //   - When one send takes slowSend seconds or more, the player (or the line to it) was not taking video: a warning.
 //   - When the reader leaves, one line: how long before that the provider last sent, how long before that the
 //     player last took video, how much waited for it, and the lowest and longest of the above over its stay.
@@ -1173,9 +1171,9 @@ func (vw *viewWatch) see(data []byte, began, now float64, rd *reader, provider s
 			vw.dry++
 			if vw.drySaid == 0 || now-vw.drySaid >= viewSayGap {
 				vw.drySaid = now
-				lg.Warn().Str("device", rd.who).Str("channel", rd.id).Str("provider", provider).Float64("out_for_s", round1(-spare)).
+				lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", provider).Float64("behind_s", round1(-spare)).
 					Float64("waited_s", round1(waited)).Float64("at_s", round1(since)).
-					Msgf("%s ran out of video on channel %s: it had none left for %.1f s; the wait for more was %.1f s", rd.who, rd.id, -spare, waited)
+					Msgf("delivery to %s on channel %s fell %.1f s behind real time after a %.1f s wait for video (not a stall by itself: a player's own buffer usually covers it)", rd.who, rd.id, -spare, waited)
 			}
 			vw.base, vw.span = began, dryRegather
 		}
@@ -1210,10 +1208,10 @@ func (vw *viewWatch) left(rd *reader, provider string, fed float64, waiting int)
 		quiet = now - fed
 	}
 	lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", provider).Float64("provider_quiet_s", round1(quiet)).
-		Float64("player_quiet_s", round1(now-vw.last)).Float64("waiting_mb", mb(int64(waiting))).Float64("lowest_spare_s", round1(low)).
+		Float64("player_quiet_s", round1(now-vw.last)).Float64("waiting_mb", mb(int64(waiting))).Float64("lowest_lead_s", round1(low)).
 		Float64("lowest_at_s", round1(vw.lowAt)).Float64("longest_wait_s", round1(vw.gap)).Float64("wait_at_s", round1(vw.gapAt)).
-		Float64("slowest_send_s", round1(vw.slow)).Float64("slow_at_s", round1(vw.slowAt)).Int("ran_out", vw.dry).
-		Msgf("when %s left channel %s: the provider had last sent video %.1f s before, the player had last taken video %.1f s before, %.1f MB waited for it; over its stay: lowest spare %.1f s (at %.0f s), longest wait for video %.1f s (at %.0f s), slowest send %.1f s (at %.0f s), ran out of video %d time(s)",
+		Float64("slowest_send_s", round1(vw.slow)).Float64("slow_at_s", round1(vw.slowAt)).Int("behind", vw.dry).
+		Msgf("when %s left channel %s: the provider had last sent video %.1f s before, the player had last taken video %.1f s before, %.1f MB waited for it; over its stay: delivery's lowest lead over real time %.1f s (at %.0f s), longest wait for video %.1f s (at %.0f s), slowest send %.1f s (at %.0f s), delivery fell behind real time %d time(s)",
 			rd.who, rd.id, quiet, now-vw.last, float64(waiting)/1048576, low, vw.lowAt, vw.gap, vw.gapAt, vw.slow, vw.slowAt, vw.dry)
 }
 

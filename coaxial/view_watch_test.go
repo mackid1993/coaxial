@@ -18,10 +18,11 @@ func clockChunk(at float64) []byte {
 	return out
 }
 
-// A reader of live MPEG-TS is watched for its whole stay. Video that comes in lumps, as it does, with enough
-// in hand says nothing; a wait that outlasts what the player has is a warning with the numbers; a send the
-// player would not take is a warning; and the line at the end carries the lowest and the longest of the stay.
-func TestViewWatchSaysWhenAPlayerRunsOut(t *testing.T) {
+// A reader of live MPEG-TS is watched for its whole stay. Video that comes in lumps, as it does, with a lead says
+// nothing; a wait that outlasts the lead is one plain line with the numbers, never a warning and never called a
+// stall (Coaxial cannot see the player's buffer, which usually covers it); a send the player would not take is a
+// warning; and the line at the end carries the lowest and the longest of the stay.
+func TestViewWatchSaysWhenDeliveryFallsBehind(t *testing.T) {
 	log := captureLog(t)
 	rd := &reader{who: "dev-a", id: "7", came: 1000}
 	vw := &viewWatch{pid: -1}
@@ -33,19 +34,22 @@ func TestViewWatchSaysWhenAPlayerRunsOut(t *testing.T) {
 		send(1000+6*float64(i), 10+6*float64(i))
 	}
 	if got := log.String(); strings.Contains(got, "WRN") || vw.dry != 0 {
-		t.Fatalf("video in lumps with 4 s always in hand: ran out %d time(s), log:\n%s", vw.dry, got)
+		t.Fatalf("video in lumps with a 4 s lead: behind %d time(s), log:\n%s", vw.dry, got)
 	}
 	if vw.low < 3.8 || vw.low > 4.2 {
-		t.Errorf("lowest spare %.2f s, want about 4 (10 s at the start, 6 s waits)", vw.low)
+		t.Errorf("lowest lead %.2f s, want about 4 (10 s at the start, 6 s waits)", vw.low)
 	}
 
-	send(1042, 46) // 12 s after the last lump, with 4 s in hand at the usual wait: out for 2 s
-	lines := linesWith(log.String(), "WRN", "dev-a ran out of video on channel 7")
+	send(1042, 46) // 12 s after the last lump, with a 4 s lead at the usual wait: 2 s behind real time
+	lines := linesWith(log.String(), "INF", "delivery to dev-a on channel 7 fell 2.0 s behind real time after a 12.0 s wait")
 	if len(lines) != 1 || vw.dry != 1 {
-		t.Fatalf("a 12 s wait with 4 s in hand: %d warning(s), ran out %d time(s), want 1 and 1; log:\n%s", len(lines), vw.dry, log.String())
+		t.Fatalf("a 12 s wait with a 4 s lead: %d line(s), behind %d time(s), want 1 and 1; log:\n%s", len(lines), vw.dry, log.String())
 	}
-	if !strings.Contains(lines[0], "out_for_s=2") || !strings.Contains(lines[0], "waited_s=12") {
-		t.Errorf("the warning should say out for 2 s after a wait of 12 s: %s", lines[0])
+	if !strings.Contains(lines[0], "behind_s=2") || !strings.Contains(lines[0], "waited_s=12") {
+		t.Errorf("the line should say 2 s behind after a wait of 12 s: %s", lines[0])
+	}
+	if got := log.String(); strings.Contains(got, "WRN") || strings.Contains(got, "ran out") {
+		t.Errorf("delivery behind real time is not a warning nor a stall: %s", got)
 	}
 
 	vw.see(clockChunk(52), 1048, 1051.5, rd, "p") // a send the player took 3.5 s to accept
@@ -58,7 +62,7 @@ func TestViewWatchSaysWhenAPlayerRunsOut(t *testing.T) {
 	if len(end) != 1 {
 		t.Fatalf("the line at the end: %d, want 1; log:\n%s", len(end), log.String())
 	}
-	for _, want := range []string{"provider_quiet_s=3", "waiting_mb=2", "lowest_spare_s=-2", "longest_wait_s=12", "slowest_send_s=3.5", "ran_out=1"} {
+	for _, want := range []string{"provider_quiet_s=3", "waiting_mb=2", "lowest_lead_s=-2", "longest_wait_s=12", "slowest_send_s=3.5", "behind=1", "fell behind real time 1 time(s)"} {
 		if !strings.Contains(end[0], want) {
 			t.Errorf("the line at the end lacks %s: %s", want, end[0])
 		}
