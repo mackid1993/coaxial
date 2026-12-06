@@ -272,8 +272,10 @@ so, and warns that finishing setup replaces the file. **Settings** has:
   has `Advanced options`, closed until you open it (see below).
 - **VPN.** The service and the connection type. WireGuard takes a private key and addresses. OpenVPN takes a username
   and a password. Then where to connect: countries, cities, regions, servers by hostname and servers by name. All of
-  these are drop-downs filled from gluetun's own server lists, and the two server lists narrow to the places you
-  picked. You can also type. `Refresh server list` has gluetun fetch a new list now, which needs the VPN to be running.
+  these are drop-downs filled from gluetun's own server lists. The two server lists show only the servers gluetun
+  would connect to with your settings as they stand: the places you picked, the connection type, and anything else
+  that narrows gluetun's list, extra VPN variables included (`SERVER_CATEGORIES`, `OWNED_ONLY`, `ISP` and so on).
+  You can also type. `Refresh server list` has gluetun fetch a new list now, which needs the VPN to be running.
 - **Extra VPN variables.** Free-form names and values for any other gluetun variable, except the few Coaxial refuses
   (see `vpn.extra` below).
 - **Player login**, the port of the web page, and the **Log detail** (see [The log](#the-log)).
@@ -383,17 +385,24 @@ If you name a server in the settings, Coaxial uses that one and leaves it alone.
 leave both server boxes empty, Coaxial chooses the server for you. It does not do this for the `custom` service.
 
 - **A city is required.** With only a country or a region picked, gluetun picks a server at random, as before.
-- **Every server that fits is checked.** That means every server in the cities you picked that fits your settings:
-  the connection type, and `STREAM_ONLY`, `PORT_FORWARD_ONLY` and `OWNED_ONLY` when they are on. Secure core, Tor,
-  free and multihop servers are left out unless the matching `..._ONLY` setting is on.
-- **Checking is pinging, not connecting.** Each server gets 10 pings, a quarter of a second apart, all servers at
-  once, so a round takes about 3 seconds however many servers there are. It needs no login and no connection to the
-  servers, sends about 1 KB per server, and goes out the way the VPN's own packets do, outside the tunnel, so each
-  server is measured as the VPN would reach it. The VPN in use is not touched, so nobody notices it.
+- **Every server that fits is checked.** That means every server gluetun would connect to with your settings, by
+  gluetun's own rules: the cities you picked, the connection type, and anything else that narrows its list, extra
+  VPN variables included (`SERVER_CATEGORIES`, `OWNED_ONLY`, `STREAM_ONLY`, `ISP` and the rest). The same rule fills
+  the server lists on the page, so a server Coaxial picks is always one gluetun accepts. Servers that are slower by
+  design are left out unless asked for: secure core, Tor, free and multihop servers unless the matching `..._ONLY`
+  setting is on, and servers a service marks only by category (NordVPN's Double VPN and Onion Over VPN) unless
+  `SERVER_CATEGORIES` names them. A dedicated-address server is never picked unless `SERVER_CATEGORIES` asks for it,
+  as in gluetun.
+- **Checking is pinging, not connecting.** Each server gets 60 pings, 0.35 seconds apart, all servers at once, so a
+  round takes about 24 seconds however many servers there are. Pings go no faster because some services (Proton,
+  NordVPN) drop pings sent faster than about 4 a second, which would read as loss. It needs no login and no
+  connection to the servers, sends about 6 KB per server, and goes out the way the VPN's own packets do, outside
+  the tunnel, so each server is measured as the VPN would reach it. The VPN in use is not touched.
 - **What a round measures.** For each server: how many pings were lost, the middle answer time, how much the answer
   times spread (jitter), its lowest answer time over the last day (its distance), and how far the middle answer sits
-  above that lowest one (time spent waiting at a busy server). Servers are ranked by lost pings first, then by answer
-  time plus twice the jitter. A server that lost 10% or more in two rounds running counts as bad.
+  above that lowest one (time spent waiting at a busy server). Servers are ranked by lost pings first, in steps of
+  2% so one stray ping is not a difference, then by the middle answer time. A server that lost 5% or more, and at
+  least 3 pings, in two rounds running counts as bad.
 - **How often.** Once an hour, and only once nothing has played or recorded for 5 minutes. While anything plays, and
   for those 5 minutes after, nothing is pinged, so the network is left to the streams and to a viewer on the way back. Servers in one city rarely change places, and a constant sweep of a VPN
   service's servers from one address can look like scanning to it, so once an hour is enough.
@@ -403,9 +412,10 @@ leave both server boxes empty, Coaxial chooses the server for you. It does not d
   row. A server that is merely a few milliseconds closer is not worth a reconnect. Coaxial moves by itself only once
   nothing has played or recorded for 5 minutes; until then, the Status view shows the better server and a
   `Switch now` button, which asks first because anything playing stops for a few seconds.
-- **Staying put is normal.** Servers in one city are usually within a few milliseconds of each other, and the one
-  at the top of the ranking changes from round to round. Coaxial does not chase that: as long as the server in use
-  is not losing pings and no other is 15 ms closer, it stays, so a good server can be kept for days.
+- **Staying put is normal.** Servers in one city are usually within a few milliseconds of each other, and which one
+  answers quickest changes from round to round. Coaxial does not chase that: a server within 2 ms of the quickest,
+  with no more loss, counts as just as good, and the server in use is the one shown as best. As long as it is not
+  losing pings and no other is 15 ms closer, it stays, across restarts too, so a good server can be kept for days.
 - **If the new server does not connect** within 45 seconds, Coaxial goes back to the one before and leaves the new
   one out for an hour.
 - **The firewall.** gluetun's firewall lets nothing leave outside the tunnel but the VPN's own packets. Coaxial adds
