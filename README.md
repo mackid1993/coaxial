@@ -7,6 +7,10 @@
   </picture>
 </p>
 
+> [!WARNING]
+> **Coaxial is no longer actively maintained.** The code is provided as is. You are free to fork it, remix it and
+> rework it however you like under its MIT license, but the developer will not be maintaining it regularly from here on.
+
 Coaxial puts your IPTV providers behind a VPN without installing anything on your devices. It is one container that
 runs the VPN ([gluetun](https://github.com/qdm12/gluetun)) for you, downloaded from gluetun's own registry when the
 container first starts: one image, one folder, one settings file. Your players log
