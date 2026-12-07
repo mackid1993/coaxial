@@ -303,7 +303,6 @@ func serviceUninstall() int {
 	default:
 		fmt.Fprintf(stdout, "The coaxial service is removed. Your settings are still in %s.\n", home())
 	}
-	removeFromPath()
 	return 0
 }
 
