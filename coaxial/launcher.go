@@ -807,6 +807,7 @@ func (l *launcher) listenUI(n int) error {
 	mux.HandleFunc("/api/vpn/program/update", l.apiProgramUpdate)
 	mux.HandleFunc("/api/port/try", apiPortTry)
 	mux.HandleFunc("/api/provider/names", l.apiNames)
+	mux.HandleFunc("/api/vpntest", l.apiVPNTest)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, 404, map[string]any{"ok": false}) })
 	page, _ := fs.Sub(uiFiles, "ui")
 	files := http.FileServer(http.FS(page))

@@ -260,6 +260,8 @@ Coaxial version. It also has the gluetun version with `Check for updates` and th
 changes, unless settings are unsaved. When the VPN does not come up, Status says why: a `settings.json` that could
 not be read, VPN settings Coaxial refused, or a VPN client that stopped before it connected.
 
+**Test VPN** runs a one-time test of how well your VPN carries a provider's live TV (see [Testing your VPN](#testing-your-vpn)).
+
 On the first start, Settings opens on a setup panel. If a `settings.json` is there but cannot be read, the panel says
 so, and warns that finishing setup replaces the file. **Settings** has:
 
@@ -427,6 +429,74 @@ leave both server boxes empty, Coaxial chooses the server for you. It does not d
 - **The pinging** is done by [pro-bing](https://github.com/prometheus-community/pro-bing) (MIT), the ping library of
   the Prometheus project. See `ACKNOWLEDGMENTS.md`.
 
+## Testing your VPN
+
+A VPN can look fast in a speed test and still freeze live TV. A speed test measures a short burst; live TV needs
+video to keep arriving, steadily, from your provider, for hours. Before you blame your provider, your player or
+Coaxial, test the VPN against your provider.
+
+### What matters, most important first
+
+1. **Silent stalls on a long connection.** A connection goes quiet for 10 seconds or more with nothing arriving and
+   nothing lost, then carries on. Players freeze on it. Speed tests and pings never show it: you only see it by
+   keeping a real stream open for minutes and timing every gap.
+2. **Video kept ahead of real time.** A player plays from what it has in hand. If delivery falls behind the
+   video's own clock long enough to empty the player's buffer, the picture stops.
+3. **Lost packets to the VPN server.** A few percent becomes retransmits and stutter.
+4. **Jitter.** A steady delay is fine; one that swings widely is not.
+5. **Speed through the tunnel** compared with what your channels need (about 5 Mbit/s for HD, 25 for 4K), and
+   how long a channel takes to start.
+
+One thing is not the VPN's doing: some providers' servers themselves send in bursts with silences of several
+seconds between them, even with no VPN at all. A player needs enough of a buffer to ride that out.
+
+### The Test VPN page
+
+The web page has a **Test VPN** page with one button per provider. It tells you what it is about to do and asks
+before it starts:
+
+- it fetches the provider's channel list (one login and the list), through the VPN;
+- it picks a channel at random from that list (another one if it does not play), so every run is a fair sample
+  and not a channel you picked because it works;
+- it plays that channel through the VPN for 3 minutes, measuring the silences, how far the video stays ahead of
+  real time, the speed against what the channel needs, and how long the first video took;
+- at the same time it pings the VPN server in use 100 times for lost pings and jitter.
+
+It uses one line of your provider account for those 3 minutes, so it will not start while anything plays on that
+provider, and it stops at once if something starts. Nothing goes to your provider outside the VPN. The result is a
+short list in plain words: good, a weak spot, or a problem, with what each number means. One channel can have a
+bad moment of its own, so if a result surprises you, run it again: it picks another channel.
+
+### Testing by hand
+
+- **Pings to the VPN server:** `ping -c 100 <server>` from a machine on the VPN; look at the loss and the spread
+  (mdev), not just the average.
+- **A long read of a real channel:** `curl -s -o /dev/null -w '%{speed_download}\n' --max-time 300 <channel URL>`
+  through the VPN, or watch the channel for half an hour and note every freeze with the time.
+- **Same channel, same time, two VPN servers or services:** the only fair comparison. A channel can be bad on its
+  own for a while; a VPN that stalls does it on every channel.
+
+### Notes from testing VPN services
+
+These come from one household, one IPTV provider and a few weeks of real viewing in late 2026, through gluetun
+with WireGuard. They are observations, not recommendations: your provider, city and servers will differ. They are
+here so that a stall you see is not blamed on the wrong thing.
+
+- **Windscribe:** the first service tried. Freezes and spinners came shortly after tuning, again and again, over
+  several days, on a Washington server and a Toronto one, and it was dropped. Its speed tests looked fine (11 ms,
+  450 to 640 Mbit/s, no lost pings), so the numbers did not show what the screen did. Coaxial was also younger
+  then.
+- **Proton VPN:** connections went silent for 10 to 15 s roughly every minute on long streams, with nothing
+  arriving and nothing lost, and players spun. This matches gluetun's open issue about Proton WireGuard stalls
+  (#3507).
+- **Mullvad:** mostly steady. One visible stall in about 75 minutes; silent stretches of 10 to 12 s were seen on
+  the stream. Mullvad refuses gluetun's `STREAM_ONLY` filter, and WireGuard needs its addresses filled in.
+- **NordVPN:** no visible stall in several hours of live playback. Set `SERVER_CATEGORIES=Standard VPN servers`:
+  Dedicated IP and Double VPN servers need add-ons, and gluetun skips them otherwise. Nord drops pings sent faster
+  than about 4 a second, so Coaxial paces its pings.
+- **Switching services:** when you change a WireGuard key, paste the new one. Leaving the field blank keeps the old
+  key, and the tunnel then never connects (0 bytes received).
+
 ## VPN client updates
 
 gluetun is published only as a container image, and its program is one file in that image. Coaxial's image holds no
@@ -541,6 +611,7 @@ from, at download, so no gluetun version is assumed:
   settings. Saving provider settings restarts only that part, so the VPN stays connected.
 - **Health check.** Docker shows the container as healthy when it is set up, the VPN is up and the provider part
   answers.
+- **Test VPN page.** See [Testing your VPN](#testing-your-vpn).
 - **Status page.** `http://<this machine>:<any provider's port>/status` is a plain page with the VPN's exit address,
   each provider's account status and what is playing. The exit address is asked of `ipinfo.io` through the VPN. Channel names come from each
   provider's channel list: fetched once a day after an hour with nothing playing, or with the button on the provider's

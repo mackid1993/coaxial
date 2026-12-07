@@ -57,6 +57,15 @@ func insideStatus(w http.ResponseWriter, r *http.Request) {
 			lg.Info().Str("provider", f.name).Int("channels", count).Msgf("channel names for %s were fetched again, asked for on the page: %d channels", f.name, count)
 			answer(w, 200, "application/json", fmt.Sprintf(`{"channels":%d}`, count))
 		}
+	case "/vpn-test/start": // the Test VPN page, after the user agreed to what it does (vpntest.go)
+		if why, ok := vtStart(r.URL.Query().Get("port")); !ok {
+			answer(w, 409, "text/plain; charset=utf-8", why)
+		} else {
+			answer(w, 200, "application/json", `{"ok":true}`)
+		}
+	case "/vpn-test/state":
+		data, _ := json.Marshal(vtState())
+		answer(w, 200, "application/json", string(data))
 	case "/healthz":
 		mu.Lock()
 		n := len(fronts)
@@ -268,6 +277,9 @@ func playingNow() []any {
 		if now-h.last <= h.keep() {
 			out = append(out, map[string]any{"device": h.who})
 		}
+	}
+	if vtStreaming.Load() { // (the Test VPN page reading a channel: playing, for the launcher's timed work)
+		out = append(out, map[string]any{"device": "VPN test"})
 	}
 	if len(out) > 0 {
 		lastPlayed = now

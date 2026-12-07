@@ -30,6 +30,7 @@
     <nav class="nav" aria-label="Main">
       <a href="#/status" data-nav="status">Status</a>
       <a href="#/settings" data-nav="settings">Settings<span class="nav-dot" id="nav-dirty" hidden title="Unsaved changes"></span></a>
+      <a href="#/test" data-nav="test">Test VPN</a>
     </nav>
     <span class="version" id="version" hidden></span>
   </div>
@@ -169,6 +170,16 @@
       </div>
     </header>
     <div id="settings-root"></div>
+  </section>
+
+  <section id="view-test" class="view" aria-labelledby="test-title" hidden>
+    <header class="page-head">
+      <div>
+        <h1 id="test-title">Test your VPN</h1>
+        <p class="page-sub">How well your VPN carries your provider's live TV, measured against the provider itself.</p>
+      </div>
+    </header>
+    <div id="test-root"></div>
   </section>
 
 </main>
