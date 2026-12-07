@@ -141,7 +141,7 @@ func systemdUnitBody(system bool, owner, self, wantedBy string) string {
 	}
 	return fmt.Sprintf(`%s
 [Unit]
-Description=Coaxial: IPTV providers through a VPN
+Description=coaxial: IPTV providers through a VPN
 After=network-online.target
 Wants=network-online.target
 
@@ -179,7 +179,7 @@ func unitOwner(path string) string {
 
 func serviceInstall() int {
 	if _, err := exec.LookPath("systemctl"); err != nil {
-		fmt.Fprintln(os.Stderr, "coaxial: this system has no systemd; run Coaxial with: coaxial run")
+		fmt.Fprintln(stderr, "coaxial: this system has no systemd; run coaxial with: coaxial run")
 		return 1
 	}
 	adoptUserBus()
@@ -188,12 +188,12 @@ func serviceInstall() int {
 	base, system := linuxSystemctlFor(unit)
 	if userUnit := existingUserUnit(effectiveHome()); system && userUnit != "" && !systemdUnitExists(false, unit) &&
 		!(os.Geteuid() == 0 && os.Getenv("SUDO_USER") == "") {
-		fmt.Printf("Coaxial is already installed as a user service (%s).\n", userUnit)
-		fmt.Println("Installing a system service beside it would run a second Coaxial on the same ports. Nothing was changed.")
+		fmt.Fprintf(stdout, "coaxial is already installed as a user service (%s).\n", userUnit)
+		fmt.Fprintln(stdout, "Installing a system service beside it would run a second coaxial on the same ports. Nothing was changed.")
 		if os.Getenv("SUDO_USER") != "" {
-			fmt.Println("To keep the user service, manage it without sudo: coaxial start | stop | restart")
+			fmt.Fprintln(stdout, "To keep the user service, manage it without sudo: coaxial start | stop | restart")
 		}
-		fmt.Printf("To switch to a system service, remove the user one first, as that user:\n  systemctl --user disable --now %s; rm -f %s\n", unit, userUnit)
+		fmt.Fprintf(stdout, "To switch to a system service, remove the user one first, as that user:\n  systemctl --user disable --now %s; rm -f %s\n", unit, userUnit)
 		return 1
 	}
 	dir, wantedBy := userUnitDir(effectiveHome()), "default.target"
@@ -203,8 +203,8 @@ func serviceInstall() int {
 	path := filepath.Join(dir, unit)
 	exists, managed := unitState(path)
 	if exists && !managed {
-		fmt.Printf("Not writing %s: it was not made by coaxial install, so it is left alone.\n", path)
-		fmt.Println("To replace it deliberately: coaxial uninstall && coaxial install")
+		fmt.Fprintf(stdout, "Not writing %s: it was not made by coaxial install, so it is left alone.\n", path)
+		fmt.Fprintln(stdout, "To replace it deliberately: coaxial uninstall && coaxial install")
 		return 1
 	}
 	owner := ""
@@ -226,13 +226,13 @@ func serviceInstall() int {
 		w := exec.Command("sudo", "tee", path)
 		w.Stdin, w.Stderr = strings.NewReader(body), os.Stderr
 		if err := w.Run(); err != nil {
-			fmt.Fprintln(os.Stderr, "coaxial: write systemd unit (sudo):", err)
+			fmt.Fprintln(stderr, "coaxial: write systemd unit (sudo):", err)
 			return 1
 		}
 	} else {
 		os.MkdirAll(dir, 0o755)
 		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
-			fmt.Fprintln(os.Stderr, "coaxial: write systemd unit:", err)
+			fmt.Fprintln(stderr, "coaxial: write systemd unit:", err)
 			return 1
 		}
 	}
@@ -257,7 +257,7 @@ func serviceInstall() int {
 	if system {
 		scope = "a system service (as " + owner + ")"
 	}
-	fmt.Printf("\nCoaxial runs as %s now, and starts at boot.\nWeb page: %s\nLog: coaxial logs\n", scope, pageURL())
+	fmt.Fprintf(stdout, "\ncoaxial runs as %s now, and starts at boot.\nWeb page: %s\nLog: coaxial logs\n", scope, pageURL())
 	return 0
 }
 
@@ -295,16 +295,16 @@ func serviceUninstall() int {
 	_, statErr := os.Stat(userPath)
 	switch {
 	case len(leftover) > 0:
-		fmt.Printf("The Coaxial service could NOT be fully removed: still present in the %s scope.\n", strings.Join(leftover, " and "))
+		fmt.Fprintf(stdout, "The coaxial service could NOT be fully removed: still present in the %s scope.\n", strings.Join(leftover, " and "))
 		return 1
 	case !userBusReachable() && statErr == nil:
-		fmt.Printf("Could not remove the user service: %s exists, but no user session bus is reachable from here.\n", userPath)
-		fmt.Printf("Remove it as that user, from a normal login:\n  systemctl --user disable --now %s && rm -f %s\n", unit, userPath)
+		fmt.Fprintf(stdout, "Could not remove the user service: %s exists, but no user session bus is reachable from here.\n", userPath)
+		fmt.Fprintf(stdout, "Remove it as that user, from a normal login:\n  systemctl --user disable --now %s && rm -f %s\n", unit, userPath)
 		return 1
 	case !removedAny:
-		fmt.Println("No Coaxial service was installed; nothing to remove.")
+		fmt.Fprintln(stdout, "No coaxial service was installed; nothing to remove.")
 	default:
-		fmt.Printf("The Coaxial service is removed. Your settings are still in %s.\n", home())
+		fmt.Fprintf(stdout, "The coaxial service is removed. Your settings are still in %s.\n", home())
 	}
 	removeFromPath()
 	return 0
@@ -318,7 +318,7 @@ func serviceInstalled() bool {
 func serviceCtl(action string) int {
 	adoptUserBus()
 	if !serviceInstalled() {
-		fmt.Fprintln(os.Stderr, "coaxial: the service is not installed (coaxial install), or run it with: coaxial run")
+		fmt.Fprintln(stderr, "coaxial: the service is not installed (coaxial install), or run it with: coaxial run")
 		return 1
 	}
 	base, _ := linuxSystemctlFor(unit)
