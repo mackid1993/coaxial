@@ -32,6 +32,34 @@ What it does:
   that want one when your VPN service offers none. Your app's proxy is then `socks5://<this machine>:1080`. See
   [SOCKS5 mode](#socks5-mode).
 
+## Contents
+
+- [Docker, macOS or Linux](#docker-macos-or-linux)
+  - [Docker (recommended)](#docker-recommended)
+  - [macOS and Linux, without Docker (experimental)](#macos-and-linux-without-docker-experimental)
+- [Live format: MPEG-TS or HLS](#live-format-mpeg-ts-or-hls)
+- [Read this first: there is no login](#read-this-first-there-is-no-login)
+- [Run it](#run-it)
+- [Run it without Docker (macOS and Linux)](#run-it-without-docker-macos-and-linux)
+  - [Commands](#commands)
+- [SOCKS5 mode](#socks5-mode)
+  - [How the proxy is built](#how-the-proxy-is-built)
+- [The web page](#the-web-page)
+- [settings.json](#settingsjson)
+- [Advanced options (per provider)](#advanced-options-per-provider)
+- [Choosing the VPN server](#choosing-the-vpn-server)
+- [Testing your VPN](#testing-your-vpn)
+  - [Four VPN services, and how each one failed](#four-vpn-services-and-how-each-one-failed)
+  - [What actually matters](#what-actually-matters)
+  - [The Test VPN page](#the-test-vpn-page)
+  - [Testing by hand](#testing-by-hand)
+- [VPN client updates](#vpn-client-updates)
+- [How it behaves](#how-it-behaves)
+- [The log](#the-log)
+- [Versions and builds](#versions-and-builds)
+- [Acknowledgments](#acknowledgments)
+- [License](#license)
+
 ## Docker, macOS or Linux
 
 Coaxial comes two ways: as a Docker image, and as a program you run straight on a Mac or a Linux machine. The
