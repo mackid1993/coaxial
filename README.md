@@ -260,7 +260,7 @@ coaxial to live, and run `coaxial setup` in the folder it makes. Everything coax
 cd ~
 curl -LO https://github.com/mackid1993/coaxial/releases/latest/download/coaxial-macos-universal.zip
 unzip coaxial-macos-universal.zip
-cd coaxial
+cd coaxial-macos
 ./coaxial setup
 ```
 
