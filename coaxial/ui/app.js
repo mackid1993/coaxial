@@ -1428,16 +1428,110 @@
     renderSettings(); refreshBar();
   }
 
+  // ---------- Test VPN ----------
+  // One test at a time, run in Coaxial (vpntest.go): the provider's channel list, a channel picked at random,
+  // 3 minutes of it through the VPN, and pings to the VPN server. The page says all of that before it starts.
+  var vt = { data: null, timer: null, asking: false };
+  var VT_STEP = { scanning: 'Fetching the channel list through your VPN\u2026', streaming: 'Playing a channel through your VPN\u2026',
+    done: 'Done.', failed: 'The test could not finish.', stopped: 'The test stopped.' };
+  var VT_VERDICT = { good: 'Your VPN carried this channel well.', fair: 'Your VPN carried this channel, with some weak spots.',
+    poor: 'Your VPN struggled with this channel.' };
+  function vtRunning(t) { return !!t && (t.step === 'scanning' || t.step === 'streaming'); }
+  async function pollTest() {
+    clearTimeout(vt.timer);
+    if (route() !== 'test' || vt.asking) return; // (one chain of looks at a time)
+    vt.asking = true;
+    try {
+      var r = await api('GET', '/api/vpntest');
+      vt.data = r.ok && r.data ? r.data.test : null;
+    } catch (e) { /* keep the last */ }
+    vt.asking = false;
+    renderTest();
+    clearTimeout(vt.timer);
+    if (route() === 'test') vt.timer = setTimeout(pollTest, vtRunning(vt.data) ? 1500 : 6000);
+  }
+  async function startTest(p, btn) {
+    var go = await ask('Test your VPN with ' + p.name + '?',
+      ['This fetches ' + p.name + '\u2019s list of channels: one login and the list, through your VPN.',
+        'It picks one channel at random from that list (another if it does not play) and plays it through your VPN for 3 minutes, measuring how steadily the video arrives.',
+        'That uses one line of your ' + p.name + ' account for 3 minutes. Make sure nothing else is watching or recording on ' + p.name + ': the test will not start if something is, and stops at once if something starts.',
+        'At the same time it pings your VPN server 100 times.',
+        'Nothing is sent to your provider outside the VPN.'],
+      'Run the test', '', btn);
+    if (!go) return;
+    btn.disabled = true;
+    try {
+      var r = await api('POST', '/api/vpntest?port=' + encodeURIComponent(p.port));
+      if (!r.ok) toast((r.data && r.data.message) || 'The test could not start.', true);
+    } catch (e) { toast('Could not reach Coaxial.', true); }
+    btn.disabled = false;
+    pollTest();
+  }
+  function renderTest() {
+    var root = $('#test-root');
+    if (!root) return;
+    root.textContent = '';
+    if (!S.base) { root.appendChild(h('div', { class: 'card vt-intro' }, h('p', { text: 'Loading\u2026' }))); return; }
+    var provs = S.base.providers || [];
+    if (!provs.length) {
+      root.appendChild(h('div', { class: 'card vt-intro' }, h('p', { text: 'Add a provider in Settings first: the test runs against your provider.' })));
+      return;
+    }
+    root.appendChild(h('div', { class: 'card vt-intro' },
+      h('p', { text: 'A VPN can look fast in a speed test and still freeze live TV. What matters is whether video keeps arriving steadily from your provider, minute after minute. This test checks that against your real provider, through your VPN:' }),
+      h('ul', null,
+        h('li', { text: 'Video kept ahead of real time: the most important one. Players freeze when delivery falls behind and their buffer runs dry.' }),
+        h('li', { text: 'Silences: stretches with nothing arriving. Some VPNs let connections go quiet for 10 seconds or more.' }),
+        h('li', { text: 'Speed against what the channel needs, and how long the first video took.' }),
+        h('li', { text: 'Lost pings and jitter to your VPN server.' })),
+      h('p', { class: 'vt-note', text: 'One channel can have a bad moment of its own. If a result surprises you, run the test again: it picks another channel.' })));
+    var t = vt.data, busy = vtRunning(t);
+    provs.forEach(function (p) {
+      var mine = t && String(t.port) === String(p.port);
+      var btn = h('button', { type: 'button', class: 'btn primary', text: mine && busy ? 'Testing\u2026' : 'Run the test' });
+      btn.disabled = busy;
+      btn.addEventListener('click', function () { startTest(p, btn); });
+      var card = h('div', { class: 'card vt-card' }, h('div', { class: 'vt-top' }, h('span', { class: 'prov-name', text: p.name }), btn));
+      if (mine) {
+        var step = VT_STEP[t.step] || t.step;
+        if (t.step === 'streaming' && t.channel) {
+          step = 'Playing ' + (t.channel_name || 'channel') + ' (#' + t.channel + ') through your VPN: ' + Math.floor(t.elapsed || 0) + ' s of 180, ' + (t.mb || 0) + ' MB.';
+        }
+        if (t.step === 'scanning' && t.channels) step = t.channels + ' channels found.';
+        card.appendChild(h('p', { class: 'vt-step', text: step }));
+        if (t.step === 'streaming') {
+          var bar = h('div', { class: 'vt-bar' }, h('span'));
+          bar.firstChild.style.width = Math.min(100, (t.elapsed || 0) / 1.8) + '%';
+          card.appendChild(bar);
+        }
+        if (t.tried && t.tried.length) card.appendChild(h('p', { class: 'vt-note', text: 'Did not play, so another was picked: ' + t.tried.join(', ') + '.' }));
+        if (t.note) card.appendChild(h('p', { class: 'vt-note', text: t.note }));
+        if (t.step === 'done') {
+          card.appendChild(h('p', { class: 'vt-verdict', 'data-v': t.verdict, text: VT_VERDICT[t.verdict] || '' }));
+          var ul = h('ul', { class: 'vt-checks' });
+          (t.checks || []).forEach(function (c) {
+            ul.appendChild(h('li', null, h('i', { class: 'vt-mark', 'data-l': c.level }), h('div', null, h('b', { text: c.name }), h('span', { text: c.text }))));
+          });
+          card.appendChild(ul);
+          card.appendChild(h('p', { class: 'vt-note', text: 'Channel: ' + (t.channel_name || '') + ' (#' + t.channel + ') of ' + t.channels + ', ' + t.mb + ' MB in ' + Math.round(t.elapsed) + ' s.' }));
+        }
+      }
+      root.appendChild(card);
+    });
+  }
+
   // ---------- routing ----------
-  function route() { return location.hash.replace(/^#\/?/, '') === 'settings' ? 'settings' : 'status'; }
+  function route() { var r = location.hash.replace(/^#\/?/, ''); return r === 'settings' || r === 'test' ? r : 'status'; }
   function show() {
     var r = route();
     $('#view-status').hidden = r !== 'status';
     $('#view-settings').hidden = r !== 'settings';
+    $('#view-test').hidden = r !== 'test';
+    if (r === 'test') { renderTest(); pollTest(); }
     Array.prototype.forEach.call(document.querySelectorAll('[data-nav]'), function (a) {
       if (a.dataset.nav === r) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
     });
-    document.title = (r === 'settings' ? 'Settings' : 'Status') + ' \u00b7 Coaxial';
+    document.title = (r === 'settings' ? 'Settings' : r === 'test' ? 'Test VPN' : 'Status') + ' \u00b7 Coaxial';
     if (r === 'status') startStatus(); else stopStatus();
     refreshBar();
     window.scrollTo(0, 0);
@@ -1457,6 +1551,7 @@
     var fresh = !location.hash;
     if (!fresh) show();
     await loadSettings();
+    if (route() === 'test') renderTest();
     // First run lands on Settings, where the setup panel is.
     if (fresh) {
       if (S.base && (S.socks ? !S.base.vpn.service_provider : !S.base.providers.length)) history.replaceState(null, '', '#/settings');

@@ -147,6 +147,27 @@
     };
   }
 
+  // The Test VPN page: a test that scans for 3 s, then plays a channel; with ?mock&fast it finishes in 20 s.
+  var vtMock = { at: 0, port: '' };
+  function vtMockState() {
+    if (!vtMock.at) return null;
+    var el = (Date.now() - vtMock.at) / 1000 * (q.has('fast') ? 9 : 1), base = { port: vtMock.port, provider: 'Main' };
+    if (el < 3) return Object.assign(base, { step: 'scanning', elapsed: 0 });
+    var played = Math.min(180, el - 3);
+    var t = Object.assign(base, { step: played < 180 ? 'streaming' : 'done', channels: 4182, channel: '1234', channel_name: 'Example News HD',
+      tried: ['Example Sports 4 (no video in 15 s)'], elapsed: played, mb: Math.round(played * 0.62 * 10) / 10 });
+    if (t.step === 'done') {
+      t.verdict = 'fair';
+      t.checks = [
+        { name: 'Video kept ahead of real time', level: 'good', text: 'Delivery stayed at least 6.2 s ahead of real time the whole test.' },
+        { name: 'Silences', level: 'warn', text: 'The longest stretch with nothing arriving was 9 s. Providers often send in lumps a few seconds apart; this is on the long side.' },
+        { name: 'Speed', level: 'good', text: 'The channel needs 5.0 Mbit/s; the VPN delivered 5.1 Mbit/s on average and up to 86 Mbit/s.' },
+        { name: 'Time to first video', level: 'good', text: 'The channel sent its first video in 0.4 s.' },
+        { name: 'VPN server', level: 'good', text: 'us5834.nordvpn.com: 0% of 100 pings lost, 9 ms answer time, 1.2 ms jitter.' }];
+    }
+    return t;
+  }
+
   var realFetch = window.fetch;
   window.fetch = function (input, init) {
     var url = new URL(typeof input === 'string' ? input : input.url, location.href);
@@ -158,6 +179,8 @@
     else if (url.pathname === '/api/settings' && method === 'PUT') out = putSettings(JSON.parse(init.body));
     else if (url.pathname === '/api/vpn/options' && method === 'GET' && q.get('servers') !== 'none') out = [200, options];
     else if (url.pathname === '/api/vpn/refresh' && method === 'POST') out = refreshOptions();
+    else if (url.pathname === '/api/vpntest' && method === 'POST') { vtMock.at = Date.now(); vtMock.port = url.searchParams.get('port'); out = [200, { ok: true }]; }
+    else if (url.pathname === '/api/vpntest' && method === 'GET') out = [200, { ok: true, test: vtMockState() }];
     else out = [404, { ok: false }];
     return new Promise(function (resolve) {
       setTimeout(function () {
