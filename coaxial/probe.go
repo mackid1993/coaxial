@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	probeEvery    = 3 * time.Hour          // every server that fits is pinged this often, playing or not (outside the tunnel)
+	probeEvery    = 3 * time.Hour          // every server that fits is pinged this often (only while nothing plays)
 	probeInUse    = 3 * time.Hour          // (the server in use is pinged in that same round; no rounds in between)
 	probeCount    = 60                     // pings to each server per round: enough to see loss of a few percent (a round takes about 24 s)
 	probeInUseN   = 20                     // ...and to the one in use, in between
@@ -462,12 +462,14 @@ func (l *launcher) probeTick(quiet time.Duration) {
 	if s == nil {
 		return
 	}
-	// A round runs every probeEvery whether or not anything plays: its pings leave outside the tunnel (about
-	// 60 KB/s for half a minute), never on the path video comes in by, and the ranking is fresh when playing
-	// stops. Pinging was once blamed for stalls while anything played; that was never reproduced, and it was
-	// blamed during a VPN whose own connections stalled. What does cut a stream, moving the VPN, still waits
-	// for nothing to have played for probeIdle (below). Rounds are kept to every 3 hours, so a VPN provider sees
-	// no scan. The page's button runs a round at any time.
+	// Rule 1: nothing is pinged while anything plays or records, nor until nothing has played for quietSpell:
+	// the network is left to the streams, and to a viewer on its way back (incident 18; putting the rounds back
+	// under playback on Dec 6 was followed by stutters again). The first round after a start runs as soon as
+	// nothing plays. The page's button still runs a round at any time.
+	first := at.IsZero() && last.IsZero()
+	if !asked && (first && !nothingPlaying() || !first && quiet < quietSpell) {
+		return
+	}
 	if pickKey(s.vpnEnv()) == "" {
 		l.pickDrop()
 		return

@@ -21,8 +21,8 @@ What it does:
   connection to the provider, so a second TV on a channel does not use up a second connection.
 - **The stream is passed on as the provider sends it.** coaxial is a proxy, not a player. It does not rewrite the
   video, hold it back or reconnect on a player's behalf: what your provider sends is what your player gets.
-- **The closest healthy VPN server, kept up to date.** Pick your cities and coaxial pings every server in them every
-  3 hours, playing or not, and keeps you on the closest one that is not dropping packets. It moves only once nothing
+- **The closest healthy VPN server, kept up to date.** Pick your cities and, when nothing is playing, coaxial pings every
+  server in them every 3 hours and keeps you on the closest one that is not dropping packets. It moves only once nothing
   is playing, or when you press `Switch now`.
 - **The VPN client stays current.** A newer gluetun is downloaded, checked and installed by itself when nothing is
   playing, and undone if the VPN does not connect with it.
@@ -358,10 +358,10 @@ How it behaves:
   new link every open connection is closed at once, so apps connect again straight away.
 - **No login, like the rest of coaxial.** Keep the port on your own network and never forward it from the
   internet. The container itself (127.0.0.1, where the VPN's name service lives) cannot be reached through it.
-- **What counts as playing is traffic:** any byte through the proxy in the last 30 seconds. A move to a better
-  server waits until nothing has gone through for about five and a half minutes (30 seconds plus the usual 5
-  minutes), a VPN client update for about ten and a half, and each looks again right before it acts. The server
-  check and the look for a newer VPN client run every 3 hours whatever goes through. A connection left open with nothing moving does not count, so a move can cut
+- **What counts as playing is traffic:** any byte through the proxy in the last 30 seconds. The server check,
+  the look for a newer VPN client and a move to a better server wait until nothing has gone through for about five
+  and a half minutes (30 seconds plus the usual 5 minutes), a VPN client update for about ten and a half, and each
+  looks again right before it acts. A connection left open with nothing moving does not count, so a move can cut
   it; the app connects again.
 - **The Status view shows the tunnel only.** Where connections go is never listed on the page. The log names
   them at the `everything` level.
@@ -534,8 +534,8 @@ leave both server boxes empty, coaxial chooses the server for you. It does not d
   above that lowest one (time spent waiting at a busy server). Servers are ranked by lost pings first, in steps of
   2% so one stray ping is not a difference, then by the middle answer time. A server that lost 5% or more, and at
   least 3 pings, in two rounds running counts as bad.
-- **How often.** Every 3 hours, whether or not anything plays. The pings leave outside the tunnel, never on the path
-  your video comes in by, and cost about 60 KB/s for half a minute. Servers in one city rarely change places, and a
+- **How often.** Every 3 hours, and only once nothing has played or recorded for 5 minutes. While anything plays,
+  nothing is pinged: pinging during playback was followed by spinners, twice. Servers in one city rarely change places, and a
   frequent sweep of a VPN service's servers from one address can look like scanning to it, so every 3 hours is
   enough. `Check servers now` runs a round at any time.
 - **When coaxial moves you.** When no server is chosen yet for your settings, when the one in use has been losing
@@ -729,8 +729,8 @@ copy of it: coaxial fetches that file itself, so a new gluetun never needs a new
 - **It is kept** in `gluetun/programs` in the mounted folder: the build in use and the one before it. If the registry
   cannot be reached, a check fails or the new program does not run, coaxial uses the last good copy. The look-up and
   download get two minutes at most. (Earlier versions kept copies in `gluetun/bin`; that folder is removed.)
-- **While it runs**, coaxial asks the registry every 3 hours whether a newer build is out (a few KB, playing or not),
-  and Status says so. It skips it while the VPN is down or servers are being tried. `Check for updates` asks at once. Neither reconnects the VPN.
+- **While it runs**, coaxial asks the registry every 3 hours whether a newer build is out, only once nothing has
+  played for 5 minutes, and Status says so. It skips it while the VPN is down or servers are being tried. `Check for updates` asks at once. Neither reconnects the VPN.
 - **A newer build installs by itself, but only when nothing is playing.** Once no one has watched or recorded anything
   for 10 minutes, coaxial restarts the VPN with the new build.
 - **If the VPN does not connect** within 2 minutes on the new build, coaxial goes back to the build before it and skips
@@ -823,7 +823,8 @@ from, at download, so no gluetun version is assumed:
 - **Test VPN page.** See [Testing your VPN](#testing-your-vpn).
 - **Status page.** `http://<this machine>:<any provider's port>/status` is a plain page with the VPN's exit address,
   each provider's account status and what is playing (live channels, and movies and episodes). A provider's account
-  is read only while nothing of that provider plays; a provider serving video counts as up meanwhile. The exit address is asked of `ipinfo.io` through the VPN. Channel names come from each
+  is read only once nothing has played for 5 minutes, on any provider; until then a provider serving video shows as
+  up and one not read yet as not checked. The exit address and the VPN ping are not looked up while anything plays. The exit address is asked of `ipinfo.io` through the VPN. Channel names come from each
   provider's channel list: fetched once a day after an hour with nothing playing, or with the button on the provider's
   card, and kept in `names.json` in the config folder.
 - **The log.** See [The log](#the-log).

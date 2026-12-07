@@ -188,13 +188,11 @@ func apiKind(extra string) string {
 
 func account(port string, wait time.Duration) map[string]any {
 	// Each read is a login to the provider. It is made at most once every accountEvery seconds, and never while
-	// anything of THIS provider plays or records: a provider sees a run of logins during a stream as abuse, and
-	// the stream pays. A login to another provider touches none of its streams. The page shows the last answer,
-	// with its age, in between.
-	playingNow() // (notes what plays, per provider: lastPlayedOn)
+	// anything plays or records, on any provider (rule 1): a provider sees a run of logins during a stream as
+	// abuse, and the stream pays. The page shows the last answer, with its age, in between; a provider not read
+	// yet is shown as not checked, not as down.
+	busy := len(playingNow()) > 0
 	mu.Lock()
-	last := lastPlayedOn[port]
-	busy := last > 0 && mono()-last < 2
 	st := accounts[port]
 	if st == nil {
 		st = &accountState{tried: -1e9}
@@ -208,7 +206,7 @@ func account(port string, wait time.Duration) map[string]any {
 	// one whose player dropped out and is on its way back, found the login made just as it tuned. Such a read
 	// waits until nothing has played for quietSpell, as the launcher's timed work does. The first read after
 	// a start does not wait: the page has nothing to show for the provider until it is made.
-	quiet := st.tried < 0 || last == 0 || mono()-last >= quietSpell.Seconds()
+	quiet := st.tried < 0 || lastPlayed == 0 || mono()-lastPlayed >= quietSpell.Seconds()
 	if !busy && quiet && st.task == nil && mono()-st.tried >= every {
 		st.tried, st.task = mono(), make(chan struct{})
 		go func(done chan struct{}) {
@@ -518,9 +516,20 @@ func statusPage(w http.ResponseWriter, r *http.Request) {
 	var pinged bool
 	var wg sync.WaitGroup
 	wg.Add(len(good))
-	wg.Add(2) // (the exit address and the ping are shown at all times: see statusData)
-	go func() { defer wg.Done(); where = whereAmI() }()
-	go func() { defer wg.Done(); ping, pinged = vpnPing() }()
+	if len(playingNow()) == 0 { // (not while anything plays, rule 1: then the last ones, see statusData)
+		wg.Add(2)
+		go func() { defer wg.Done(); where = whereAmI() }()
+		go func() { defer wg.Done(); ping, pinged = vpnPing() }()
+	} else {
+		mu.Lock()
+		if k := keptValues["where"]; k != nil {
+			where = k.value
+		}
+		if k := keptValues["ping"]; k != nil {
+			ping, pinged = k.value.(float64)
+		}
+		mu.Unlock()
+	}
 	for i, p := range good {
 		go func() { defer wg.Done(); accts[i] = account(pyStr(field(p, "port")), 6*time.Second) }()
 	}

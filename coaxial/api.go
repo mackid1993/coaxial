@@ -113,16 +113,17 @@ func insideStatus(w http.ResponseWriter, r *http.Request) {
 // statusData: the same facts the status page shows. Nothing here waits long: what is not known yet is
 // asked for in the background and is there the next time.
 func statusData() map[string]any {
-	// The exit address and the ping are shown at all times, playing or not: they are how a user sees that the
-	// VPN is the way out and how it is doing. Neither goes to a provider: one look-up of the address every 5
-	// minutes, three small packets every 30 s, and only while the page is open.
-	go whereAmI()
-	go kept("ping", 30, func(context.Context) (any, error) {
-		if ms, ok := vpnPing(); ok {
-			return ms, nil
-		}
-		return nil, errors.New("no answer")
-	})
+	// The exit address and the ping, while the page is open: one look-up of the address every 5 minutes, three
+	// small packets every 30 s. Not while anything plays or records (rule 1): the page shows the last ones.
+	if len(playingNow()) == 0 {
+		go whereAmI()
+		go kept("ping", 30, func(context.Context) (any, error) {
+			if ms, ok := vpnPing(); ok {
+				return ms, nil
+			}
+			return nil, errors.New("no answer")
+		})
+	}
 	var ports []string
 	mu.Lock()
 	for port := range fronts {
@@ -177,7 +178,9 @@ func statusData() map[string]any {
 		if !up && (a == nil || a["answer"] != 200) && serving(f.name) {
 			up = true
 		}
-		provs = append(provs, map[string]any{"name": f.name, "port": atoi(port), "up": up, "live_tv": f.mode, "channels_open": open,
+		// (never read, and nothing heard from it: not checked yet, which is not down)
+		unchecked := !up && a == nil
+		provs = append(provs, map[string]any{"name": f.name, "port": atoi(port), "up": up, "unchecked": unchecked, "live_tv": f.mode, "channels_open": open,
 			"connections_missing": f.bought == 0, // (no number typed in: the limit is not kept, the page says so)
 			"names":               namesCount(port), "names_at": namesAt(port)})
 	}

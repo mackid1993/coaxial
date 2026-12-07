@@ -409,10 +409,11 @@ Dates are November 2026. "Commit" is in this repository unless the entry says ot
   `clockFix` was not restored: no 24/7 loop has been seen on the current path. Guards 1 (non-MPEG-TS live
   channels) and 7 (the provider's own address when a TS ask is answered with HLS) were not restored, as they sit
   on that path. Each is in the history (`918fad9`, `8426df7`, `7f693e5`) should a real case show up.
-- **Changed:** the ping round and the gluetun update check run every 3 hours whether or not anything plays
-  (incident 18's spinners were never reproduced and came during Proton); moving the VPN and installing an update
-  still wait for nothing to have played. The status page counts a provider as up when its answers through
-  Coaxial are good (VOD included), since the account read waits while anything plays on any provider.
+- **Changed, then undone the same night:** the ping round and the gluetun update check were let run during
+  playback, and account reads were made per provider. Stutters came back within hours. All of it is back under
+  rule 1, and the status page's exit address and VPN ping now wait too. Nothing leaves the box on a timer while
+  anything plays or records; a provider not read yet shows "Not checked", not "Down". The Test VPN page is the one
+  exception, because the user starts it.
 - **Still out:** reconnecting in a player's place, `spliceAt`, the replay hold, timestamp rewriting, every pacing
   or cushion, the learned session renewal and `unchangedWait`, the catch-up clock fix and answer shortcut.
 
