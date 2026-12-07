@@ -166,7 +166,7 @@
       chk.querySelector('.ico').innerHTML = icon('refresh', 14);
       upd.querySelector('.ico').innerHTML = icon('up', 14);
     }
-    setText($('#vpn-prog-ver'), vpn.native ? 'Coaxial ' + p.version + ', built-in WireGuard' : 'gluetun ' + p.version);
+    setText($('#vpn-prog-ver'), vpn.native ? 'coaxial ' + p.version + ', built-in WireGuard' : 'gluetun ' + p.version);
     var sv = vpn.server, pickLine = $('#vpn-pick'), pickBtn = $('#vpn-pick-go');
     pickLine.hidden = !sv;
     if (sv) {
@@ -188,7 +188,7 @@
     var text = '', state = 'ok';
     if (progBusy === 'update') { text = 'Updating. The VPN is reconnecting.'; state = 'new'; }
     else if (progBusy === 'check') text = 'Checking for a newer one.';
-    else if (u.available) { text = vpn.native ? 'Coaxial ' + (u.newest || '') + ' is out. Update now installs it and starts Coaxial again.' : 'A newer VPN client is out. It installs by itself once nothing has played for 10 minutes.'; state = 'new'; }
+    else if (u.available) { text = vpn.native ? 'coaxial ' + (u.newest || '') + ' is out. Update now installs it and starts coaxial again.' : 'A newer VPN client is out. It installs by itself once nothing has played for 10 minutes.'; state = 'new'; }
     else if (u.error) { text = 'The last check failed, ' + when(u.checked_at) + '.'; state = 'bad'; }
     else if (u.checked_at) text = 'Up to date. Checked ' + when(u.checked_at) + '.';
     setText($('#vpn-prog-text'), text);
@@ -258,13 +258,13 @@
   async function programAct(kind) {
     if (progBusy) return;
     var native = !!(st.data && st.data.vpn && st.data.vpn.native);
-    if (kind === 'update' && !window.confirm(native ? 'Update Coaxial now? Coaxial starts again, so anything playing stops for a few seconds.' : 'Update the VPN client now? The VPN reconnects, so anything playing stops for a few seconds.')) return;
+    if (kind === 'update' && !window.confirm(native ? 'Update coaxial now? coaxial starts again, so anything playing stops for a few seconds.' : 'Update the VPN client now? The VPN reconnects, so anything playing stops for a few seconds.')) return;
     progBusy = kind; if (st.data) paintProgram(st.data.vpn || {});
     try {
       var r = await api('POST', '/api/vpn/program/' + kind);
       var done = r.ok && !!r.data && r.data.ok !== false;
       if (kind === 'update') toast(native && r.data && r.data.message ? r.data.message : done ? 'The VPN client was updated. The VPN is reconnecting.' : (r.data && r.data.message) || 'The update did not go through.', !done);
-      else if (r.ok && r.data && r.data.update && !r.data.update.available) toast(r.data.update.error ? 'Could not reach the registry to check.' : 'The VPN client is up to date.', !!r.data.update.error);
+      else if (r.ok && r.data && r.data.update && !r.data.update.available) toast(r.data.update.error ? (native ? 'Could not reach GitHub to check.' : 'Could not reach the registry to check.') : (native ? 'coaxial is up to date.' : 'The VPN client is up to date.'), !!r.data.update.error);
     } catch (e) { toast('Could not reach Coaxial.', true); }
     progBusy = '';
     if (typeof poll === "function") poll(); else if (st.data) paintProgram(st.data.vpn || {});
