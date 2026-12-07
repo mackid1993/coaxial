@@ -56,27 +56,48 @@ func loadStartup() (*startup, error) {
 	return st, nil
 }
 
+// ANSI styling, as corten-matrix's CLI does it, in Coaxial's yellow. Cleared on a non-terminal or with NO_COLOR.
+var (
+	cAccent = "\x1b[38;2;255;214;10m" // #FFD60A, the page's accent
+	cDim    = "\x1b[2m"
+	cBold   = "\x1b[1m"
+	cReset  = "\x1b[0m"
+)
+
+func init() {
+	if fi, _ := os.Stdout.Stat(); fi == nil || (fi.Mode()&os.ModeCharDevice) == 0 || os.Getenv("NO_COLOR") != "" {
+		cAccent, cDim, cBold, cReset = "", "", "", ""
+	}
+}
+
 func helpText() string {
-	return `Coaxial ` + version + ` — IPTV providers through a VPN (native build, experimental)
-
-  coaxial setup          set up: IPTV proxy or SOCKS5, and the ports (run it again to change them)
-  coaxial run            run Coaxial in this terminal
-  coaxial install        start Coaxial at boot (as a service) and put coaxial on the PATH
-  coaxial uninstall      remove the service and the PATH link (your settings stay)
-  coaxial start          start the service
-  coaxial stop           stop the service
-  coaxial restart        restart the service
-  coaxial status         is it running, and where is the page
-  coaxial logs           follow the log
-  coaxial update         install the newest Coaxial
-  coaxial update check   only look for a newer Coaxial
-  coaxial url            the web page's address
-  coaxial version        this version
-  coaxial help           this list
-
-Everything is kept in ` + home() + `:
-  coaxial.json (from setup), config/ (settings.json, VPN server lists)` + logNote() + `
-`
+	var b strings.Builder
+	fmt.Fprintln(&b)
+	fmt.Fprintf(&b, "  %s%s📺 coaxial%s  %sIPTV through a VPN · %s · experimental%s\n\n", cBold, cAccent, cReset, cDim, version, cReset)
+	fmt.Fprintf(&b, "  %sUsage:%s coaxial <command>\n\n", cDim, cReset)
+	rows := [][2]string{
+		{"setup", "IPTV proxy or SOCKS5, and the ports (re-run to change them)"},
+		{"run", "run coaxial in this terminal"},
+		{"install", "start coaxial automatically, and put it on your PATH"},
+		{"uninstall", "remove the service (your settings stay)"},
+		{"start", "start the service"},
+		{"stop", "stop the service"},
+		{"restart", "restart the service"},
+		{"status", "is it running, and where is the page"},
+		{"logs", "follow the log"},
+		{"update", "install the newest coaxial"},
+		{"update check", "only look for a newer coaxial"},
+		{"url", "the web page's address"},
+		{"version", "this version"},
+		{"help", "show this help"},
+	}
+	for _, r := range rows {
+		fmt.Fprintf(&b, "    %s%-14s%s %s%s%s\n", cAccent, r[0], cReset, cDim, r[1], cReset)
+	}
+	fmt.Fprintln(&b)
+	fmt.Fprintf(&b, "  %sEverything lives in %s:%s\n", cDim, home(), cReset)
+	fmt.Fprintf(&b, "  %scoaxial.json (from setup), config/ (settings, VPN server lists)%s%s\n\n", cDim, logNote(), cReset)
+	return b.String()
 }
 
 func runCLI(cmd string, args []string) int {
@@ -274,9 +295,9 @@ func setup(stdin *os.File) int {
 	if old == nil {
 		old = &startup{Mode: "iptv", UIPort: defaultUIPort}
 	}
-	fmt.Printf("Coaxial %s setup (native build, experimental)\n\n", version)
-	fmt.Println("How will you use Coaxial?")
-	fmt.Println("  1. IPTV proxy: your players log in to Coaxial, and Coaxial reaches your IPTV providers through the VPN")
+	fmt.Printf("\n  %s%s📺 coaxial setup%s  %s%s · experimental%s\n\n", cBold, cAccent, cReset, cDim, version, cReset)
+	fmt.Println("How will you use coaxial?")
+	fmt.Println("  1. IPTV proxy: your players log in to coaxial, and coaxial reaches your IPTV providers through the VPN")
 	fmt.Println("  2. SOCKS5 proxy: apps that take a SOCKS5 proxy send their traffic through the VPN")
 	def := "1"
 	if old.Mode == "socks5" {
@@ -397,7 +418,7 @@ func pageURL() string {
 
 func status() int {
 	running := serviceStatus()
-	fmt.Printf("Coaxial %s\n", version)
+	fmt.Printf("%s%s📺 coaxial%s %s%s%s\n", cBold, cAccent, cReset, cDim, version, cReset)
 	fmt.Println(running)
 	if _, err := loadStartup(); err != nil {
 		fmt.Println("Not set up yet: run coaxial setup")
