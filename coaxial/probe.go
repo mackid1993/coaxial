@@ -396,7 +396,7 @@ func (l *launcher) betterReady() bool {
 // back to the one before and the new one is left out for a while.
 func (l *launcher) switchServer(asked bool) {
 	l.mu.Lock()
-	if l.pickBusy || l.better == nil || l.set == nil {
+	if l.pickBusy || l.vtBusy || l.better == nil || l.set == nil { // (never under a VPN test)
 		l.mu.Unlock()
 		return
 	}

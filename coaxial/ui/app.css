@@ -256,7 +256,7 @@ h2 { font-size: 15px; font-weight: 620; letter-spacing: -.01em; }
 .vt-verdict { margin-top: 14px; font-size: 15.5px; font-weight: 620; }
 .vt-verdict[data-v="good"] { color: var(--up); }
 .vt-verdict[data-v="fair"] { color: var(--warn); }
-.vt-verdict[data-v="poor"] { color: var(--down); }
+.vt-verdict[data-v="poor"], .vt-verdict[data-v="failed"] { color: var(--down); }
 .vt-checks { margin-top: 10px; list-style: none; padding: 0; }
 .vt-checks li { display: grid; grid-template-columns: 18px 1fr; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 13.5px; }
 .vt-checks b { display: block; font-weight: 600; color: var(--text); }

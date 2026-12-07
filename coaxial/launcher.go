@@ -137,7 +137,9 @@ type launcher struct {
 	pickTry          string
 	pickLoaded       bool
 	pickBusy         bool
-	retryGen         int // which retry is due: a start, or a newer retry, makes an earlier one void (retryLater)
+	vtBusy           bool      // a VPN test runs or waits to (vpntest.go): no server move or VPN update from the page
+	vtState          *vtLaunch // its launcher side: waiting for a check or a move, or why it could not start
+	retryGen         int       // which retry is due: a start, or a newer retry, makes an earlier one void (retryLater)
 }
 
 func configDir() string {
