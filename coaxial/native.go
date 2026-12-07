@@ -23,6 +23,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 )
 
 func init() {
@@ -63,20 +64,10 @@ func setRunDir(dir string) {
 	insideSocket = filepath.Join(dir, "proxy.sock")
 }
 
-// home: the folder the program file is in (links followed): coaxial.json and config/ live there.
-func home() string {
-	self, err := os.Executable()
-	if err != nil {
-		return "."
-	}
-	if real, err := filepath.EvalSymlinks(self); err == nil {
-		self = real
-	}
-	return filepath.Dir(self)
-}
-
-// realExe: the program file itself (links followed).
-func realExe() string {
+// exePath: the program file itself, links followed, worked out once when the program starts. Asked later, a
+// program started through the /usr/local/bin link that uninstall has just removed would find only the link's
+// folder, and report its settings there.
+var exePath = sync.OnceValue(func() string {
 	self, err := os.Executable()
 	if err != nil {
 		return os.Args[0]
@@ -85,10 +76,17 @@ func realExe() string {
 		return real
 	}
 	return self
-}
+})
+
+// home: the folder the program file is in: coaxial.json and config/ live there.
+func home() string { return filepath.Dir(exePath()) }
+
+// realExe: the program file itself (links followed).
+func realExe() string { return exePath() }
 
 // nativeMainCode: the native build's commands and parts, ahead of the ones the Docker image has.
 func nativeMainCode(mode string) (int, bool) {
+	exePath()                               // (now, before anything can remove the link this was started through)
 	if os.Getenv("COAXIAL_ROLE") == "vpn" { // the VPN part, started by the launcher in gluetun's place
 		setRunDir(os.Getenv("COAXIAL_RUN"))
 		watchParent()
