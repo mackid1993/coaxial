@@ -6,6 +6,10 @@
 package main
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -299,5 +303,32 @@ func TestNativeLogRotates(t *testing.T) {
 	}
 	if total > 3000 || total < 2000 {
 		t.Fatalf("kept %d bytes in all", total)
+	}
+}
+
+func TestNativeUpdateReadsZipAndTarGz(t *testing.T) {
+	prog := bytes.Repeat([]byte{0x7f}, 2<<20)
+	var z bytes.Buffer
+	zw := zip.NewWriter(&z)
+	w, _ := zw.Create("coaxial/coaxial")
+	w.Write(prog)
+	zw.Close()
+	var g bytes.Buffer
+	gw := gzip.NewWriter(&g)
+	tw := tar.NewWriter(gw)
+	tw.WriteHeader(&tar.Header{Name: "coaxial/README.txt", Mode: 0o644, Size: 2, Typeflag: tar.TypeReg})
+	tw.Write([]byte("hi"))
+	tw.WriteHeader(&tar.Header{Name: "coaxial/coaxial", Mode: 0o755, Size: int64(len(prog)), Typeflag: tar.TypeReg})
+	tw.Write(prog)
+	tw.Close()
+	gw.Close()
+	for name, data := range map[string][]byte{"coaxial-macos-universal.zip": z.Bytes(), "coaxial-linux-amd64.tar.gz": g.Bytes()} {
+		got, err := programIn(name, data)
+		if err != nil || !bytes.Equal(got, prog) {
+			t.Fatalf("%s: %v (%d bytes)", name, err, len(got))
+		}
+	}
+	if _, err := programIn("x.tar.gz", []byte("not an archive")); err == nil {
+		t.Fatal("a broken archive was taken")
 	}
 }
