@@ -32,6 +32,64 @@ What it does:
   that want one when your VPN service offers none. Your app's proxy is then `socks5://<this machine>:1080`. See
   [SOCKS5 mode](#socks5-mode).
 
+## Docker, macOS or Linux
+
+Coaxial comes two ways: as a Docker image, and as a program you run straight on a Mac or a Linux machine. The
+proxy, the web page, the settings, the server picker and the status page are the same code in both. What differs is
+the VPN underneath.
+
+### Docker (recommended)
+
+**This is the main way to run Coaxial, and the one that gets the most testing.** Everything else in this README is
+written for it. The VPN is [gluetun](https://github.com/qdm12/gluetun), the most widely used VPN container, inside the
+container's own network: nothing on the machine changes, and nothing in the container can get out except through
+the tunnel.
+
+- **Every VPN service gluetun supports**, over WireGuard or OpenVPN.
+- **gluetun's firewall.** If the tunnel drops, nothing leaves the container until it is back.
+- **The VPN client updates itself**, once nothing is playing, and is undone if it does not connect.
+- **Runs anywhere Docker does:** Unraid, a Synology, a Linux server, or Docker on a Mac or Windows PC.
+
+### macOS and Linux, without Docker (experimental)
+
+For people who would rather not run Docker. Download the zip for your system from the
+[releases](https://github.com/mackid1993/coaxial/releases), unzip it, and run `./coaxial setup`. It asks whether you
+want the IPTV proxy or SOCKS5 and which ports to use, then offers to install itself as a service. Everything it keeps
+stays in the folder you unzipped it to. `./coaxial help` lists the other commands.
+
+The VPN here is not gluetun: it is WireGuard built into the program
+([wireguard-go](https://git.zx2c4.com/wireguard-go) on [gVisor](https://gvisor.dev)'s network stack), using gluetun's
+own server lists. It makes no network interface, needs no administrator rights and no VPN app, and does not touch
+the machine's own traffic: only Coaxial's connections to your providers go through the tunnel. With the tunnel down,
+those connections fail; they never go out over your home connection instead.
+
+What you give up compared with Docker:
+
+- **WireGuard only.** No OpenVPN, so only services that offer WireGuard: NordVPN, Proton VPN, Mullvad, Surfshark,
+  Windscribe, AirVPN, IVPN, FastestVPN, or your own WireGuard server (`custom`).
+- **Less testing.** It is checked on every build, through a real tunnel to a stand-in VPN server and provider, on
+  both systems. Docker has months of everyday use behind it; this does not yet.
+- **No firewall of its own.** It does not need one (the proxy has no other way out), but it is a different design
+  from gluetun's.
+- **Plain DNS inside the tunnel**, to your VPN service's DNS servers (`DNS_UPSTREAM_PLAIN_ADDRESSES` under the VPN's
+  extra variables) or else Cloudflare's. Lookups never reach your home connection's DNS. gluetun can encrypt DNS too.
+- **IPv4 only** inside the tunnel.
+- **Updates when you ask.** Coaxial checks GitHub once a day and the web page says when a newer version is out.
+  `Update now`, or `coaxial update`, downloads it, checks it against the release's checksums and starts it. Nothing
+  installs by itself.
+
+**macOS:** a universal program (Apple silicon and Intel), signed and notarized. `coaxial install` adds a LaunchAgent,
+so Coaxial starts when you log in and comes back if it ever stops; no administrator password is needed. For a Mac
+that should run it with nobody logged in, turn on automatic login. The log is `coaxial.log` next to the program.
+
+**Linux:** amd64 and arm64. `coaxial install` adds a systemd service: a user service that starts at boot (lingering
+is turned on for you), or a system service where there is no user session, such as an LXC container or root. To pick
+the closest VPN server, Coaxial pings without administrator rights; some systems do not allow that by default, and
+`coaxial setup` prints the one line that does. The log is `coaxial.log` next to the program.
+
+On both, the log is kept to 30 MB: it starts a new file past 10 MB and keeps the two before it, as the Docker image
+does.
+
 ## Live format: MPEG-TS or HLS
 
 Each provider's `Live format` is MPEG-TS or HLS; set your players to match. **MPEG-TS is recommended: it has been
