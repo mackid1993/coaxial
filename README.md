@@ -463,7 +463,12 @@ before it starts:
 - at the same time it pings the VPN server in use 100 times for lost pings and jitter.
 
 It uses one line of your provider account for those 3 minutes, so it will not start while anything plays on that
-provider, and it stops at once if something starts. Nothing goes to your provider outside the VPN. The result is a
+provider, and it stops at once if something starts. Coaxial can only see what goes through it: if a device uses the
+provider directly, the test may cut it off or be refused. The channel is always played as MPEG-TS, whatever the
+provider's `Live format` is. No server check, server move or VPN update runs during the test; if one is under way
+when you press the button, the test waits for it and then starts. A channel whose clock starts over during the test
+(a 24/7 channel moving to its next episode) is dropped and another one is played. If the VPN server does not answer
+pings at all, the test fails and says so: it cannot be tested accurately. Nothing goes to your provider outside the VPN. The result is a
 short list in plain words: good, a weak spot, or a problem, with what each number means. One channel can have a
 bad moment of its own, so if a result surprises you, run it again: it picks another channel.
 

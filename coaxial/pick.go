@@ -251,6 +251,11 @@ func (l *launcher) apiPick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.mu.Lock()
+	if l.vtBusy {
+		l.mu.Unlock()
+		writeJSON(w, 200, map[string]any{"ok": false, "message": "A VPN test is running. Check the servers when it has finished."})
+		return
+	}
 	l.probeAsked = true
 	l.mu.Unlock()
 	go l.probeTick(0)
@@ -264,9 +269,11 @@ func (l *launcher) apiSwitch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	l.mu.Lock()
-	better, busy := l.better, l.pickBusy
+	better, busy, testing := l.better, l.pickBusy, l.vtBusy
 	l.mu.Unlock()
 	switch {
+	case testing:
+		writeJSON(w, 200, map[string]any{"ok": false, "message": "A VPN test is running. Move when it has finished."})
 	case busy:
 		writeJSON(w, 200, map[string]any{"ok": true, "message": "Already moving to another server."})
 	case better == nil:

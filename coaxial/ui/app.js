@@ -1442,11 +1442,12 @@
   // One test at a time, run in Coaxial (vpntest.go): the provider's channel list, a channel picked at random,
   // 3 minutes of it through the VPN, and pings to the VPN server. The page says all of that before it starts.
   var vt = { data: null, timer: null, asking: false };
-  var VT_STEP = { scanning: 'Fetching the channel list through your VPN\u2026', streaming: 'Playing a channel through your VPN\u2026',
+  var VT_STEP = { pending: 'Waiting\u2026', scanning: 'Fetching the channel list through your VPN\u2026', streaming: 'Playing a channel through your VPN\u2026',
     done: 'Done.', failed: 'The test could not finish.', stopped: 'The test stopped.' };
   var VT_VERDICT = { good: 'Your VPN carried this channel well.', fair: 'Your VPN carried this channel, with some weak spots.',
-    poor: 'Your VPN struggled with this channel.' };
-  function vtRunning(t) { return !!t && (t.step === 'scanning' || t.step === 'streaming'); }
+    poor: 'Your VPN struggled with this channel.',
+    failed: 'The test could not be completed: your VPN server does not answer pings, so it cannot be tested accurately.' };
+  function vtRunning(t) { return !!t && (t.step === 'pending' || t.step === 'scanning' || t.step === 'streaming'); }
   async function pollTest() {
     clearTimeout(vt.timer);
     if (route() !== 'test' || vt.asking) return; // (one chain of looks at a time)
@@ -1465,6 +1466,9 @@
       ['This fetches ' + p.name + '\u2019s list of channels: one login and the list, through your VPN.',
         'It picks one channel at random from that list (another if it does not play) and plays it through your VPN for 3 minutes, measuring how steadily the video arrives.',
         'That uses one line of your ' + p.name + ' account for 3 minutes. Make sure nothing else is watching or recording on ' + p.name + ': the test will not start if something is, and stops at once if something starts.',
+        'Coaxial can only see what goes through it. If a device uses ' + p.name + ' directly, not through Coaxial, the test may cut it off or be refused.',
+        'The channel is played as MPEG-TS, whatever this provider\u2019s Live format is set to.',
+        'No server check, server move or VPN update runs during the test. If one is under way, the test waits for it.',
         'At the same time it pings your VPN server 100 times.',
         'Nothing is sent to your provider outside the VPN.'],
       'Run the test', '', btn);
@@ -1503,7 +1507,7 @@
       btn.addEventListener('click', function () { startTest(p, btn); });
       var card = h('div', { class: 'card vt-card' }, h('div', { class: 'vt-top' }, h('span', { class: 'prov-name', text: p.name }), btn));
       if (mine) {
-        var step = VT_STEP[t.step] || t.step;
+        var step = (t.step === 'pending' && t.note) ? t.note : (VT_STEP[t.step] || t.step);
         if (t.step === 'streaming' && t.channel) {
           step = 'Playing ' + (t.channel_name || 'channel') + ' (#' + t.channel + ') through your VPN: ' + Math.floor(t.elapsed || 0) + ' s of 180, ' + (t.mb || 0) + ' MB.';
         }
@@ -1515,7 +1519,7 @@
           card.appendChild(bar);
         }
         if (t.tried && t.tried.length) card.appendChild(h('p', { class: 'vt-note', text: 'Did not play, so another was picked: ' + t.tried.join(', ') + '.' }));
-        if (t.note) card.appendChild(h('p', { class: 'vt-note', text: t.note }));
+        if (t.note && t.step !== 'pending') card.appendChild(h('p', { class: 'vt-note', text: t.note }));
         if (t.step === 'done') {
           card.appendChild(h('p', { class: 'vt-verdict', 'data-v': t.verdict, text: VT_VERDICT[t.verdict] || '' }));
           var ul = h('ul', { class: 'vt-checks' });

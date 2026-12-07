@@ -1053,6 +1053,12 @@ func (l *launcher) askBeforeStop(tag string) {
 
 // autoUpdate installs the newer program found, watches the VPN come back, and undoes it if it does not.
 func (l *launcher) autoUpdate() {
+	l.mu.Lock()
+	testing := l.vtBusy
+	l.mu.Unlock()
+	if testing { // (never under a VPN test: it is tried again at the next look)
+		return
+	}
 	bin := binDir(l.dir)
 	l.mu.Lock()
 	want, had := l.updDigest, l.prog.Digest
@@ -1310,6 +1316,13 @@ func (l *launcher) apiProgramCheck(w http.ResponseWriter, r *http.Request) {
 func (l *launcher) apiProgramUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		writeJSON(w, 405, map[string]any{"ok": false})
+		return
+	}
+	l.mu.Lock()
+	testing := l.vtBusy
+	l.mu.Unlock()
+	if testing {
+		writeJSON(w, 200, map[string]any{"ok": false, "message": "A VPN test is running. Update when it has finished."})
 		return
 	}
 	say("VPN program: an update was asked for from the web interface; starting the VPN again")

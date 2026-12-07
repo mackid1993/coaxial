@@ -95,9 +95,9 @@ var (
 	vtMu  sync.Mutex
 	vtNow *vtResult // the test under way or last run (vtMu)
 
-	// vtStreaming: the test is reading a channel. It counts as playing for the launcher (playingNow), so no server
-	// move, VPN update or timed fetch runs under it, but not as playing on its own provider (lastPlayedOn), which is
-	// what the test watches to give the line up.
+	// vtStreaming: a test runs, from its channel-list fetch to its end. It counts as playing for the launcher
+	// (playingNow), so no server move, VPN update or timed fetch runs under it, but not as playing on its own
+	// provider (lastPlayedOn), which is what the test watches to give the line up.
 	vtStreaming atomic.Bool
 )
 
@@ -118,7 +118,8 @@ func vtStart(port string) (string, bool) {
 		return "A test is already running.", false
 	}
 	vtNow = &vtResult{Port: port, Provider: f.name, Step: "scanning"}
-	go vtRun(f, vtNow)
+	vtStreaming.Store(true)
+	go func(t *vtResult) { defer vtStreaming.Store(false); vtRun(f, t) }(vtNow)
 	return "", true
 }
 
@@ -216,8 +217,6 @@ func vtStream(f *front, t *vtResult, id string) string {
 	// Once it has answered, the channel gets what a player gives it between lumps (vtAnswer was for the answer
 	// only: kept as the wait for data, it cut a channel off after a normal 8 s gap and called that its end).
 	setWait(r, 31)
-	vtStreaming.Store(true)
-	defer vtStreaming.Store(false)
 	// Something of this provider starts playing: the line is given up within a second, read or no read.
 	var stopped atomic.Bool
 	go func() {
@@ -257,6 +256,9 @@ func vtStream(f *front, t *vtResult, id string) string {
 				return "not MPEG-TS"
 			}
 			m.add(now, buf[:n])
+			if m.jumped { // (a 24/7 channel moving to its next file: its clock cannot be measured against across it)
+				return "its clock restarted"
+			}
 		}
 		if m.bytes == 0 && now >= vtFirstFor {
 			return "no video in 15 s"
@@ -312,6 +314,7 @@ type vtMeter struct {
 	behind     int
 	behindMost float64
 	isBehind   bool
+	jumped     bool // the clock jumped back, or ahead by more than 5 s (a new file on a 24/7 channel)
 }
 
 func (m *vtMeter) add(at float64, b []byte) {
@@ -360,7 +363,9 @@ func (m *vtMeter) add(at float64, b []byte) {
 			m.pcr0, m.pcrWall = v, at
 		case v-m.pcrL > 0 && v-m.pcrL < 5:
 			m.media += v - m.pcrL
-		} // (a clock that jumps, wraps or restarts: carried on from the new value)
+		case v-m.pcrL < -1 || v-m.pcrL >= 5:
+			m.jumped = true
+		}
 		m.pcrL = v
 		if at-m.pcrWall >= vtSettle { // (after the opening burst has settled)
 			lead := m.media - (at - m.pcrWall)
@@ -423,6 +428,16 @@ var (
 	vtPingGen int     // which test's pings vtPingNow is (an older run finishing late is not kept)
 )
 
+// vtLaunch: the launcher's side of a test. From the press to the test's end it holds the pinger (l.probing), so
+// no server check pings alongside the test's own pings, and l.vtBusy, so no server move or VPN update is made
+// from the page. While a server check or a move is under way when the test is asked for, the test waits for it
+// (vtWaiting) and starts right after.
+type vtLaunch struct {
+	waiting string // what the test waits for, in words ("": not waiting)
+	port    string
+	failed  string // why it could not start ("": it did, or it waits)
+}
+
 // apiVPNTest: POST starts a test of ?port=, GET reports the test under way or last run, with its verdict.
 func (l *launcher) apiVPNTest(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -432,30 +447,42 @@ func (l *launcher) apiVPNTest(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"ok": false})
 			return
 		}
-		data, ok := askProxy("/vpn-test/start?port="+port, 10*time.Second)
-		if !ok {
-			msg := string(data)
-			if msg == "" {
-				msg = "The proxy part is not running."
-			}
-			writeJSON(w, 409, map[string]any{"ok": false, "message": msg})
+		l.mu.Lock()
+		if l.vtBusy {
+			l.mu.Unlock()
+			writeJSON(w, 409, map[string]any{"ok": false, "message": "A test is already running."})
 			return
 		}
-		vtPingMu.Lock()
-		vtPingGen++
-		gen := vtPingGen
-		vtPingNow = &vtPing{Note: "pinging"}
-		vtPingMu.Unlock()
-		go func() {
-			p := l.pingInUse(vtPings)
-			vtPingMu.Lock()
-			if gen == vtPingGen {
-				vtPingNow = p
+		l.vtBusy, l.vtState = true, &vtLaunch{port: port}
+		why := l.vtBlocked()
+		l.vtState.waiting = why
+		l.mu.Unlock()
+		if why == "" {
+			if msg, ok := l.vtBegin(port); !ok {
+				l.vtEnd()
+				writeJSON(w, 409, map[string]any{"ok": false, "message": msg})
+				return
 			}
-			vtPingMu.Unlock()
-		}()
+		} else {
+			go l.vtWait(port)
+		}
 		writeJSON(w, 200, map[string]any{"ok": true})
 	case "GET":
+		l.mu.Lock()
+		st := l.vtState
+		var cp vtLaunch
+		if st != nil {
+			cp = *st
+		}
+		l.mu.Unlock()
+		if st != nil && cp.waiting != "" {
+			writeJSON(w, 200, map[string]any{"ok": true, "test": vtResult{Port: cp.port, Step: "pending", Note: cp.waiting}})
+			return
+		}
+		if st != nil && cp.failed != "" {
+			writeJSON(w, 200, map[string]any{"ok": true, "test": vtResult{Port: cp.port, Step: "failed", Note: cp.failed}})
+			return
+		}
 		data, ok := askProxy("/vpn-test/state", 10*time.Second)
 		var t vtResult
 		if !ok || json.Unmarshal(data, &t) != nil || t.Step == "" {
@@ -475,6 +502,108 @@ func (l *launcher) apiVPNTest(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeJSON(w, 405, map[string]any{"ok": false})
 	}
+}
+
+// vtBlocked: what a test must wait for before it starts, in words ("": nothing). (l.mu held)
+func (l *launcher) vtBlocked() string {
+	switch {
+	case l.pickBusy:
+		return "Waiting for the VPN to finish moving to another server."
+	case l.probing:
+		return "Waiting for the server check to finish."
+	}
+	return ""
+}
+
+// vtWait: the test waits while a server check or a move runs, then starts (or says why it could not).
+func (l *launcher) vtWait(port string) {
+	for end := time.Now().Add(10 * time.Minute); ; time.Sleep(500 * time.Millisecond) {
+		l.mu.Lock()
+		why := l.vtBlocked()
+		if l.vtState != nil {
+			l.vtState.waiting = or(why, l.vtState.waiting)
+		}
+		l.mu.Unlock()
+		if why == "" {
+			break
+		}
+		if time.Now().After(end) {
+			l.vtFail("The server check or move did not finish within 10 minutes, so the test did not start.")
+			return
+		}
+	}
+	if msg, ok := l.vtBegin(port); !ok {
+		l.vtFail(msg)
+	}
+}
+
+// vtBegin takes the pinger and starts the test in the proxy part; the pings run alongside, and the launcher lets
+// go when the test ends.
+func (l *launcher) vtBegin(port string) (string, bool) {
+	l.mu.Lock()
+	if l.vtBlocked() != "" { // (taken again in the meantime)
+		l.mu.Unlock()
+		return "A server check started at the same moment. Run the test again.", false
+	}
+	l.probing = true
+	if l.vtState != nil {
+		l.vtState.waiting = ""
+	}
+	l.mu.Unlock()
+	data, ok := askProxy("/vpn-test/start?port="+port, 10*time.Second)
+	if !ok {
+		l.mu.Lock()
+		l.probing = false
+		l.mu.Unlock()
+		if msg := string(data); msg != "" {
+			return msg, false
+		}
+		return "The proxy part is not running.", false
+	}
+	vtPingMu.Lock()
+	vtPingGen++
+	gen := vtPingGen
+	vtPingNow = &vtPing{Note: "pinging"}
+	vtPingMu.Unlock()
+	go func() {
+		p := l.pingInUse(vtPings)
+		vtPingMu.Lock()
+		if gen == vtPingGen {
+			vtPingNow = p
+		}
+		vtPingMu.Unlock()
+		// The pinger and the page's buttons are let go once the test itself has ended.
+		for end := time.Now().Add(15 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+			data, ok := askProxy("/vpn-test/state", 10*time.Second)
+			var t vtResult
+			if !ok || json.Unmarshal(data, &t) != nil || (t.Step != "scanning" && t.Step != "streaming") {
+				break
+			}
+		}
+		l.mu.Lock()
+		l.probing = false
+		l.mu.Unlock()
+		l.vtEnd()
+	}()
+	return "", true
+}
+
+func (l *launcher) vtFail(why string) {
+	l.mu.Lock()
+	if l.vtState != nil {
+		l.vtState.waiting, l.vtState.failed = "", why
+	}
+	l.vtBusy = false
+	l.mu.Unlock()
+}
+
+func (l *launcher) vtEnd() {
+	l.mu.Lock()
+	l.vtBusy = false
+	if l.vtState != nil && l.vtState.failed == "" {
+		l.vtState = nil // (the proxy part's state tells the rest)
+	}
+	l.mu.Unlock()
 }
 
 // pingInUse pings the VPN server in use count times, from outside the tunnel as the server check does.
@@ -507,22 +636,9 @@ func (l *launcher) pingInUse(count int) *vtPing {
 	if err := allowPings(); err != nil {
 		return &vtPing{Note: "The VPN server cannot be pinged: " + plain(err)}
 	}
-	// Never alongside the server check: both pinging the server in use at once goes past what a VPN service
-	// answers (NordVPN drops pings sent faster than about 4 a second), and its drops read as lost pings. Wait for
-	// a round under way to end, then hold the pinger so none starts during these.
-	for end := time.Now().Add(90 * time.Second); ; time.Sleep(250 * time.Millisecond) {
-		l.mu.Lock()
-		if !l.probing {
-			l.probing = true
-			l.mu.Unlock()
-			break
-		}
-		l.mu.Unlock()
-		if time.Now().After(end) {
-			return &vtPing{Note: "The server check was still pinging, so the VPN server was not pinged for this test."}
-		}
-	}
-	defer func() { l.mu.Lock(); l.probing = false; l.mu.Unlock() }()
+	// (Never alongside the server check: the test holds the pinger, see vtBegin. Both pinging the server in use
+	// at once goes past what a VPN service answers, NordVPN drops pings sent faster than about 4 a second, and
+	// its drops read as lost pings.)
 	got := l.probeServers(one, count)
 	if len(got) == 0 {
 		return &vtPing{Note: "The VPN server did not answer."}
@@ -597,6 +713,9 @@ func vtVerdict(t *vtResult) ([]vtCheck, string) {
 			note = p.Note
 		}
 		add("VPN server", "info", note)
+	case p.Loss >= 100:
+		add("VPN server", "bad", fmt.Sprintf("%s did not answer any of %d pings, so it cannot be tested accurately.",
+			or(p.Server, "The server in use"), p.Sent))
 	default:
 		level := "good"
 		switch {
@@ -607,6 +726,9 @@ func vtVerdict(t *vtResult) ([]vtCheck, string) {
 		}
 		add("VPN server", level, fmt.Sprintf("%s: %.0f%% of %d pings lost, %.0f ms answer time, %.1f ms jitter.",
 			or(p.Server, "the server in use"), p.Loss, p.Sent, p.Median, p.Jitter))
+	}
+	if p := t.Ping; p != nil && p.Sent > 0 && p.Loss >= 100 {
+		return c, "failed"
 	}
 	verdict := "good"
 	for _, x := range c {
