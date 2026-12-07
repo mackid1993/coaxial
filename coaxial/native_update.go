@@ -71,7 +71,7 @@ func latestRelease(ctx context.Context) (*release, error) {
 	}
 	defer r.Body.Close()
 	if r.StatusCode == 404 {
-		return nil, errors.New("no release of Coaxial is published yet")
+		return nil, errors.New("no release of coaxial is published yet")
 	}
 	if r.StatusCode != 200 {
 		return nil, fmt.Errorf("GitHub answered %d", r.StatusCode)
@@ -96,7 +96,7 @@ func download(ctx context.Context, address string, limit int64) ([]byte, error) 
 	}
 	data, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if int64(len(data)) > limit {
-		return nil, errors.New("the download is larger than any release of Coaxial")
+		return nil, errors.New("the download is larger than any release of coaxial")
 	}
 	return data, err
 }
@@ -181,9 +181,9 @@ func (l *launcher) nativeCheckUpdate(who string) map[string]any {
 	}
 	l.mu.Unlock()
 	if newer(rel.Tag, version) {
-		say("update check (%s): Coaxial %s is out (this is %s); update from the web page or with: coaxial update", who, rel.Tag, version)
+		say("update check (%s): coaxial %s is out (this is %s); update from the web page or with: coaxial update", who, rel.Tag, version)
 	} else {
-		say("update check (%s): this is the newest Coaxial (%s)", who, version)
+		say("update check (%s): this is the newest coaxial (%s)", who, version)
 	}
 	return l.programUpdate()
 }
@@ -198,10 +198,10 @@ func (l *launcher) nativeUpdateNow(w http.ResponseWriter) {
 	defer cancel()
 	rel, err := latestRelease(ctx)
 	if err == nil && !newer(rel.Tag, version) {
-		err = errors.New("this is already the newest Coaxial")
+		err = errors.New("this is already the newest coaxial")
 	}
 	if err == nil {
-		say("update: installing Coaxial %s, asked for from the web interface", rel.Tag)
+		say("update: installing coaxial %s, asked for from the web interface", rel.Tag)
 		err = install(ctx, rel, realExe())
 	}
 	l.mu.Lock()
@@ -210,16 +210,16 @@ func (l *launcher) nativeUpdateNow(w http.ResponseWriter) {
 	prog := map[string]string{"version": p.Version, "source": p.Source, "digest": short(p.Digest)}
 	if err != nil {
 		warn("update: %s", plain(err))
-		writeJSON(w, 200, map[string]any{"ok": false, "message": "Coaxial was not updated: " + plain(err), "program": prog, "update": l.programUpdate()})
+		writeJSON(w, 200, map[string]any{"ok": false, "message": "coaxial was not updated: " + plain(err), "program": prog, "update": l.programUpdate()})
 		return
 	}
-	msg := "Coaxial " + rel.Tag + " is installed. Coaxial is starting again; the page comes back in a few seconds."
+	msg := "coaxial " + rel.Tag + " is installed. coaxial is starting again; the page comes back in a few seconds."
 	if !underService() {
-		msg = "Coaxial " + rel.Tag + " is installed. Start Coaxial again (coaxial run) to use it."
+		msg = "coaxial " + rel.Tag + " is installed. Start coaxial again (coaxial run) to use it."
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "message": msg, "program": prog, "update": l.programUpdate()})
 	if underService() {
-		say("update: Coaxial %s installed; stopping so the service starts it", rel.Tag)
+		say("update: coaxial %s installed; stopping so the service starts it", rel.Tag)
 		time.AfterFunc(time.Second, func() { l.quit <- 0 })
 	}
 }

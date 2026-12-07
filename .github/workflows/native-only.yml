@@ -1,0 +1,212 @@
+name: Native builds only
+
+# The builds without Docker (macOS and Linux) and a GitHub release of them, alone: no test suite and no image. For a
+# change that touches only the native builds (their CLI, their packaging, the page's native wording). The image and
+# the full suite are built by docker-build.yml, which also makes these same builds.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      image: ${{ steps.v.outputs.image }}
+    steps:
+      - id: v
+        run: |
+          echo "version=v$(date -u +'%Y.%m.%d.%H%M')" >> "$GITHUB_OUTPUT"
+          echo "image=${{ env.REGISTRY }}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+  native-linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        arch: [amd64, arm64]
+    defaults:
+      run:
+        working-directory: coaxial
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: coaxial/go.mod
+          cache-dependency-path: coaxial/go.sum
+
+      - name: Build
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          printf '%s\n' "$VERSION" > VERSION
+          go run ./internal/fetchservers nativeservers
+          mkdir -p "$RUNNER_TEMP/out/coaxial"
+          CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} go build -tags native -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/out/coaxial/coaxial" .
+          cp native-dist/* ../LICENSE ../ACKNOWLEDGMENTS.md "$RUNNER_TEMP/out/coaxial/"
+          cd "$RUNNER_TEMP/out" && tar czf "coaxial-linux-${{ matrix.arch }}.tar.gz" coaxial
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out/coaxial-linux-${{ matrix.arch }}.tar.gz
+          retention-days: 1
+
+  native-macos:
+    needs: prepare
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: coaxial
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: coaxial/go.mod
+          cache-dependency-path: coaxial/go.sum
+
+      - name: Build one program for Apple silicon and Intel
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          printf '%s\n' "$VERSION" > VERSION
+          go run ./internal/fetchservers nativeservers
+          for a in arm64 amd64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -tags native -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/coaxial-$a" .
+          done
+          # (the folder is coaxial-macos, not coaxial: an extractor (QSpace Pro) dropped coaxial/coaxial, the program
+          # named as its own folder)
+          mkdir -p "$RUNNER_TEMP/out/coaxial-macos"
+          lipo -create -output "$RUNNER_TEMP/out/coaxial-macos/coaxial" "$RUNNER_TEMP/coaxial-arm64" "$RUNNER_TEMP/coaxial-amd64"
+          lipo -info "$RUNNER_TEMP/out/coaxial-macos/coaxial"
+          cp native-dist/* ../LICENSE ../ACKNOWLEDGMENTS.md "$RUNNER_TEMP/out/coaxial-macos/"
+
+      - name: Sign and notarize
+        env:
+          CERT: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+        working-directory: ${{ runner.temp }}/out
+        run: |
+          # (each "|| true": the step runs under bash -e, where a test that fails inside $(...) would end it silently)
+          HAVE_ID=$([ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ] && echo 1 || true)
+          HAVE_KEY=$([ -n "$ASC_KEY" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER" ] && echo 1 || true)
+          if [ -z "$CERT" ] || { [ -z "$HAVE_ID" ] && [ -z "$HAVE_KEY" ]; }; then
+            echo "::warning::No signing secrets: the macOS program is built unsigned and not notarized."
+            echo "The macOS program in this release is not signed or notarized." > unsigned.txt
+            zip -q -r -X coaxial-macos-universal.zip coaxial-macos # (plain zip: every extractor keeps the executable bit)
+            exit 0
+          fi
+          KC="$RUNNER_TEMP/sign.keychain-db"; KP=$(openssl rand -hex 16)
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          printf '%s' "$CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KP" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          ID=$(security find-identity -v -p codesigning "$KC" | awk -F'"' '/Developer ID Application/ {print $2; exit}')
+          [ -n "$ID" ] || { echo "::error::No Developer ID Application identity in MACOS_CERT_P12"; exit 1; }
+          codesign --force --options runtime --timestamp --sign "$ID" coaxial-macos/coaxial
+          codesign --verify --strict --verbose=2 coaxial-macos/coaxial
+          zip -q -r -X coaxial-macos-universal.zip coaxial-macos # (plain zip: every extractor keeps the executable bit)
+          if [ -n "$HAVE_ID" ]; then
+            xcrun notarytool submit coaxial-macos-universal.zip --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" --wait --timeout 30m | tee "$RUNNER_TEMP/notary.txt"
+          else
+            printf '%s' "$ASC_KEY" > "$RUNNER_TEMP/key.p8"
+            xcrun notarytool submit coaxial-macos-universal.zip --key "$RUNNER_TEMP/key.p8" --key-id "$ASC_KEY_ID" \
+              --issuer "$ASC_ISSUER" --wait --timeout 30m | tee "$RUNNER_TEMP/notary.txt"
+            rm -f "$RUNNER_TEMP/key.p8"
+          fi
+          security delete-keychain "$KC"
+          grep -q "status: Accepted" "$RUNNER_TEMP/notary.txt" || { echo "::error::Apple did not accept the notarization"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-macos
+          path: |
+            ${{ runner.temp }}/out/coaxial-macos-universal.zip
+            ${{ runner.temp }}/out/unsigned.txt
+          if-no-files-found: ignore
+          retention-days: 1
+
+  native-release:
+    needs: [prepare, native-linux, native-macos]
+    if: ${{ needs.native-linux.result == 'success' && needs.native-macos.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (whole history, for the list of changes)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: native-*
+          merge-multiple: true
+
+      # The release notes are made here, never written by hand: every commit since the last release, the three
+      # downloads, and where to pull the same version's image.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          IMAGE: ${{ needs.prepare.outputs.image }}
+        run: |
+          cd dist
+          ls coaxial-linux-amd64.tar.gz coaxial-linux-arm64.tar.gz coaxial-macos-universal.zip
+          sha256sum coaxial-linux-*.tar.gz coaxial-macos-universal.zip > SHA256SUMS
+          cat SHA256SUMS
+          cd ..
+          git fetch -q --tags
+          PREV=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || true)
+          if [ -n "$PREV" ] && git rev-parse -q --verify "refs/tags/$PREV" >/dev/null; then
+            RANGE="$PREV..$GITHUB_SHA"; SINCE="since $PREV"
+          else
+            RANGE="-n 30 $GITHUB_SHA"; SINCE="(the last 30: this is the first release)"
+          fi
+          SERVER="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          {
+            echo "## Changes $SINCE"
+            echo
+            git log --no-merges --format="- %s ([%h]($SERVER/commit/%H))" $RANGE | grep -v '\[skip ci\]' || echo "- (none)"
+            echo
+            echo "## Downloads"
+            echo
+            echo "Without Docker (experimental, WireGuard only). Unpack it, then run \`./coaxial setup\` in the folder it makes."
+            echo
+            echo "- **macOS** (Apple silicon and Intel): \`coaxial-macos-universal.zip\`"
+            echo "- **Linux amd64**: \`coaxial-linux-amd64.tar.gz\` (\`tar xzf coaxial-linux-amd64.tar.gz\`)"
+            echo "- **Linux arm64**: \`coaxial-linux-arm64.tar.gz\` (\`tar xzf coaxial-linux-arm64.tar.gz\`)"
+            echo "- Checksums: \`SHA256SUMS\`"
+            [ -f dist/unsigned.txt ] && { echo; echo "Note: $(cat dist/unsigned.txt)"; }
+            echo
+            echo "## Docker (recommended)"
+            echo
+            echo "This release changes only the builds without Docker; the image is unchanged. The newest image:"
+            echo
+            echo '```'
+            echo "docker pull $IMAGE:latest"
+            echo '```'
+          } > notes.md
+          cat notes.md
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Coaxial $VERSION" --notes-file notes.md dist/coaxial-*.zip dist/coaxial-*.tar.gz dist/SHA256SUMS
