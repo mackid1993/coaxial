@@ -507,6 +507,22 @@ func (l *launcher) pingInUse(count int) *vtPing {
 	if err := allowPings(); err != nil {
 		return &vtPing{Note: "The VPN server cannot be pinged: " + plain(err)}
 	}
+	// Never alongside the server check: both pinging the server in use at once goes past what a VPN service
+	// answers (NordVPN drops pings sent faster than about 4 a second), and its drops read as lost pings. Wait for
+	// a round under way to end, then hold the pinger so none starts during these.
+	for end := time.Now().Add(90 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+		l.mu.Lock()
+		if !l.probing {
+			l.probing = true
+			l.mu.Unlock()
+			break
+		}
+		l.mu.Unlock()
+		if time.Now().After(end) {
+			return &vtPing{Note: "The server check was still pinging, so the VPN server was not pinged for this test."}
+		}
+	}
+	defer func() { l.mu.Lock(); l.probing = false; l.mu.Unlock() }()
 	got := l.probeServers(one, count)
 	if len(got) == 0 {
 		return &vtPing{Note: "The VPN server did not answer."}
@@ -521,7 +537,8 @@ func vtVerdict(t *vtResult) ([]vtCheck, string) {
 	// 1. Video ahead of real time: what a player's buffer lives on.
 	switch {
 	case !t.LeadKnown:
-		add("Video kept ahead of real time", "info", "The channel carries no clock to measure against, so this could not be judged.")
+		// (Every MPEG-TS channel carries a clock: this is a test that ended before 10 s of it had settled.)
+		add("Video kept ahead of real time", "info", fmt.Sprintf("The channel was read for only %.0f s, too short to judge this.", t.Elapsed))
 	case t.Behind > 0:
 		add("Video kept ahead of real time", "bad", fmt.Sprintf(
 			"Delivery fell behind real time %d time(s), by up to %.1f s. A player with a small buffer would have frozen there.", t.Behind, t.BehindMost))
