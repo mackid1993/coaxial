@@ -176,7 +176,7 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------------
   # The native builds (Coaxial without Docker, experimental): Linux amd64 and arm64, and one macOS program for
-  # Apple silicon and Intel, built beside the image with the same version. They become a GitHub release (zips and
+  # Apple silicon and Intel, built beside the image with the same version. They become a GitHub release (archives and
   # SHA256SUMS, which `coaxial update` checks) once the image and all three are done.
   #
   # The macOS program is signed and notarized with these repository secrets (without them it is built unsigned
@@ -218,12 +218,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out/coaxial"
           CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} go build -tags native -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/out/coaxial/coaxial" .
           cp native-dist/* ../LICENSE ../ACKNOWLEDGMENTS.md "$RUNNER_TEMP/out/coaxial/"
-          cd "$RUNNER_TEMP/out" && zip -qr9 "coaxial-linux-${{ matrix.arch }}.zip" coaxial
+          cd "$RUNNER_TEMP/out" && tar czf "coaxial-linux-${{ matrix.arch }}.tar.gz" coaxial
 
       - uses: actions/upload-artifact@v4
         with:
           name: native-linux-${{ matrix.arch }}
-          path: ${{ runner.temp }}/out/coaxial-linux-${{ matrix.arch }}.zip
+          path: ${{ runner.temp }}/out/coaxial-linux-${{ matrix.arch }}.tar.gz
           retention-days: 1
 
   native-macos:
@@ -337,8 +337,8 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           cd dist
-          ls coaxial-linux-amd64.zip coaxial-linux-arm64.zip coaxial-macos-universal.zip
-          sha256sum coaxial-*.zip > SHA256SUMS
+          ls coaxial-linux-amd64.tar.gz coaxial-linux-arm64.tar.gz coaxial-macos-universal.zip
+          sha256sum coaxial-linux-*.tar.gz coaxial-macos-universal.zip > SHA256SUMS
           cat SHA256SUMS
           cd ..
           git fetch -q --tags
@@ -356,11 +356,11 @@ jobs:
             echo
             echo "## Downloads"
             echo
-            echo "Without Docker (experimental, WireGuard only). Unzip, then run \`./coaxial setup\`."
+            echo "Without Docker (experimental, WireGuard only). Unpack it, then run \`./coaxial setup\` in the folder it makes."
             echo
             echo "- **macOS** (Apple silicon and Intel): \`coaxial-macos-universal.zip\`"
-            echo "- **Linux amd64**: \`coaxial-linux-amd64.zip\`"
-            echo "- **Linux arm64**: \`coaxial-linux-arm64.zip\`"
+            echo "- **Linux amd64**: \`coaxial-linux-amd64.tar.gz\` (\`tar xzf coaxial-linux-amd64.tar.gz\`)"
+            echo "- **Linux arm64**: \`coaxial-linux-arm64.tar.gz\` (\`tar xzf coaxial-linux-arm64.tar.gz\`)"
             echo "- Checksums: \`SHA256SUMS\`"
             [ -f dist/unsigned.txt ] && { echo; echo "Note: $(cat dist/unsigned.txt)"; }
             echo
@@ -373,4 +373,4 @@ jobs:
           } > notes.md
           cat notes.md
           gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Coaxial $VERSION" --notes-file notes.md dist/coaxial-*.zip dist/SHA256SUMS
+            --title "Coaxial $VERSION" --notes-file notes.md dist/coaxial-*.zip dist/coaxial-*.tar.gz dist/SHA256SUMS

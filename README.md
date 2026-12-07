@@ -52,8 +52,9 @@ the tunnel.
 
 ### macOS and Linux, without Docker (experimental)
 
-For people who would rather not run Docker. Download the zip for your system from the
-[releases](https://github.com/mackid1993/coaxial/releases), unzip it, and run `./coaxial setup`. It asks whether you
+For people who would rather not run Docker. Download the file for your system from the
+[releases](https://github.com/mackid1993/coaxial/releases) (a zip for macOS, a `.tar.gz` for Linux: `tar xzf` it),
+and run `./coaxial setup` in the folder it makes. It asks whether you
 want the IPTV proxy or SOCKS5 and which ports to use, then offers to install itself as a service. Everything it keeps
 stays in the folder you unzipped it to. `./coaxial help` lists the other commands.
 

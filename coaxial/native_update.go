@@ -2,15 +2,17 @@
 
 // Updates of a native build: once a day Coaxial asks its GitHub releases for a newer version (straight, not
 // through the VPN: it is about Coaxial, not a provider). The page shows it where the Docker image shows a newer
-// gluetun, and "Update now" there, or `coaxial update`, installs it: the release's zip for this system is
+// gluetun, and "Update now" there, or `coaxial update`, installs it: the release's archive for this system (a zip on macOS, a .tar.gz on Linux) is
 // downloaded, checked against the release's SHA-256 list, and its program put in place of this one in one rename.
 // Then the service starts the new one. Nothing is installed unasked.
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,7 +48,7 @@ func assetName() string {
 	if runtime.GOOS == "darwin" {
 		return "coaxial-macos-universal.zip"
 	}
-	return "coaxial-" + runtime.GOOS + "-" + runtime.GOARCH + ".zip"
+	return "coaxial-" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
 }
 
 var stampRe = regexp.MustCompile(`^v\d{4}\.\d{2}\.\d{2}\.\d{4}$`)
@@ -101,16 +103,16 @@ func download(ctx context.Context, address string, limit int64) ([]byte, error) 
 
 // install: the release's program for this system, checked, put in place of this one (file: the program file).
 func install(ctx context.Context, rel *release, file string) error {
-	var zipURL, sumsURL string
+	var archiveURL, sumsURL string
 	for _, a := range rel.Assets {
 		switch a.Name {
 		case assetName():
-			zipURL = a.URL
+			archiveURL = a.URL
 		case "SHA256SUMS":
 			sumsURL = a.URL
 		}
 	}
-	if zipURL == "" || sumsURL == "" {
+	if archiveURL == "" || sumsURL == "" {
 		return fmt.Errorf("release %s has no %s with its SHA256SUMS", rel.Tag, assetName())
 	}
 	sums, err := download(ctx, sumsURL, 1<<20)
@@ -127,33 +129,16 @@ func install(ctx context.Context, rel *release, file string) error {
 	if want == "" {
 		return fmt.Errorf("SHA256SUMS of %s does not list %s", rel.Tag, assetName())
 	}
-	data, err := download(ctx, zipURL, 200<<20)
+	data, err := download(ctx, archiveURL, 200<<20)
 	if err != nil {
 		return err
 	}
 	if got := sha256.Sum256(data); hex.EncodeToString(got[:]) != want {
 		return fmt.Errorf("%s does not match its SHA-256 in the release: not installed", assetName())
 	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	prog, err := programIn(assetName(), data)
 	if err != nil {
 		return err
-	}
-	var prog []byte
-	for _, f := range zr.File {
-		if filepath.Base(f.Name) == "coaxial" && !f.FileInfo().IsDir() {
-			rc, err := f.Open()
-			if err != nil {
-				return err
-			}
-			prog, err = io.ReadAll(io.LimitReader(rc, 300<<20))
-			rc.Close()
-			if err != nil {
-				return err
-			}
-		}
-	}
-	if len(prog) < 1<<20 {
-		return fmt.Errorf("%s holds no coaxial program", assetName())
 	}
 	tmp := file + ".new"
 	if err := os.WriteFile(tmp, prog, 0o755); err != nil {
@@ -237,4 +222,56 @@ func (l *launcher) nativeUpdateNow(w http.ResponseWriter) {
 		say("update: Coaxial %s installed; stopping so the service starts it", rel.Tag)
 		time.AfterFunc(time.Second, func() { l.quit <- 0 })
 	}
+}
+
+// programIn: the coaxial program inside a release archive (a .zip or a .tar.gz), read here: no unzip or tar
+// program is needed on the machine.
+func programIn(name string, data []byte) ([]byte, error) {
+	var prog []byte
+	switch {
+	case strings.HasSuffix(name, ".zip"):
+		zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range zr.File {
+			if filepath.Base(f.Name) == "coaxial" && !f.FileInfo().IsDir() {
+				rc, err := f.Open()
+				if err != nil {
+					return nil, err
+				}
+				prog, err = io.ReadAll(io.LimitReader(rc, 300<<20))
+				rc.Close()
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+	case strings.HasSuffix(name, ".tar.gz"):
+		gz, err := gzip.NewReader(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		tr := tar.NewReader(gz)
+		for {
+			h, err := tr.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			if filepath.Base(h.Name) == "coaxial" && h.Typeflag == tar.TypeReg {
+				if prog, err = io.ReadAll(io.LimitReader(tr, 300<<20)); err != nil {
+					return nil, err
+				}
+			}
+		}
+	default:
+		return nil, fmt.Errorf("%s is not a .zip or a .tar.gz", name)
+	}
+	if len(prog) < 1<<20 {
+		return nil, fmt.Errorf("%s holds no coaxial program", name)
+	}
+	return prog, nil
 }
