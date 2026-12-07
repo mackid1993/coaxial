@@ -418,76 +418,141 @@ leave both server boxes empty, Coaxial chooses the server for you. It does not d
 
 ## Testing your VPN
 
-A VPN can look fast in a speed test and still freeze live TV. A speed test measures a short burst; live TV needs
-video to keep arriving, steadily, from your provider, for hours. Before you blame your provider, your player or
-Coaxial, test the VPN against your provider.
+A VPN can pass every speed test and still freeze live TV. Coaxial was built and tuned over a few weeks of real
+viewing in late 2026, in one household, against one IPTV provider, through gluetun with WireGuard, on four VPN
+services in turn. Every one of them looked fine on paper. They behaved very differently on a television. What
+follows is what was seen, so that a stall is not blamed on the wrong thing, and then the test Coaxial now runs to
+tell a good VPN from a bad one in three minutes.
 
-### What matters, most important first
+These are observations, not recommendations. Your provider, your city and the servers you land on will differ,
+and a VPN service can change from one month to the next. Test your own.
 
-1. **Silent stalls on a long connection.** A connection goes quiet for 10 seconds or more with nothing arriving and
-   nothing lost, then carries on. Players freeze on it. Speed tests and pings never show it: you only see it by
-   keeping a real stream open for minutes and timing every gap.
-2. **Video kept ahead of real time.** A player plays from what it has in hand. If delivery falls behind the
-   video's own clock long enough to empty the player's buffer, the picture stops.
-3. **Lost packets to the VPN server.** A few percent becomes retransmits and stutter.
-4. **Jitter.** A steady delay is fine; one that swings widely is not.
-5. **Speed through the tunnel** compared with what your channels need (about 5 Mbit/s for HD, 25 for 4K), and
-   how long a channel takes to start.
+### Four VPN services, and how each one failed
 
-One thing is not the VPN's doing: some providers' servers themselves send in bursts with silences of several
-seconds between them, even with no VPN at all. A player needs enough of a buffer to ride that out.
+**Windscribe (the first one tried).** Every number was good: 11 ms to a Washington server, 450 to 640 Mbit/s,
+no lost pings, video pieces arriving in a quarter of a second. On the screen, channels froze or spun shortly after
+tuning, again and again, over several days. A Toronto server froze within 30 seconds of tuning. It was dropped.
+In fairness, Coaxial was young then and had a freeze of its own (several players opening one channel at once, which
+a provider that keeps one session per channel answers by ending the older ones), so not every freeze of that week
+was Windscribe's. But the lesson held: a speed test, a ping and a fast first piece say nothing about whether video
+keeps coming for an hour.
+
+**Proton VPN (the longest run, about three weeks).** This one did the most damage, because it was the hardest to
+see. On a long stream the connection would go completely silent: no data, no lost packets, no error, nothing in
+any counter, for 10 to 15 seconds, then carry on as if nothing had happened. It happened roughly every minute or so,
+on any channel. Players spun. A larger player buffer did not save it. Pings and speed
+tests looked fine throughout. Because nothing failed and nothing was lost, every stall looked like something
+else: the provider pausing, the player, the proxy. Coaxial collected a fair amount of rescue code during those
+weeks that was really fighting the VPN, and much of it was later taken out. The pattern matches gluetun's open
+issue about Proton WireGuard connections stalling (#3507). Proton also drops pings sent faster than about four a
+second, which reads as packet loss to anything that pings quickly.
+
+**Mullvad (one day).** Much better than Proton. On its own (owned) New York server: 8 ms, no lost pings, 1 ms of
+jitter, about 730 Mbit/s. In about 75 minutes of live TV there was one visible spinner, and a capture of the
+stream at the time showed silent stretches of 10 to 12 seconds with nothing at all arriving: the same kind of
+stall as Proton's, far rarer. Setup notes: Mullvad refuses gluetun's `STREAM_ONLY` filter, WireGuard needs its
+addresses filled in, and the private key must be pasted again when switching services (see below).
+
+**NordVPN (the one that held).** No visible stall in hours of live TV, including through a 17-second pause from
+the provider itself and through Coaxial being restarted under a playing channel (the player's buffer covered both).
+What made it look good is not its speed, which was no better than the others, but that its connections never went
+quiet on their own: video kept arriving ahead of real time, minute after minute. On the Test VPN page (below) it
+kept the video at least 6 seconds ahead of real time for the whole test, run after run, with 0 to 1% of pings
+lost and about 5 ms to the server. Setup notes: set `SERVER_CATEGORIES=Standard VPN servers`, because Dedicated IP and Double VPN servers need
+add-ons and gluetun skips them otherwise; like Proton, Nord drops pings sent faster than about four a second, so
+Coaxial paces its own.
+
+**One thing that was not any VPN's fault.** The same provider's movie and episode servers send in bursts of 20 to
+60 MB/s with silences of 5 to 13 seconds between them, measured straight from home with no VPN and no proxy at all.
+Live channels do the same in smaller lumps every few seconds. A player that keeps only a few seconds in hand
+freezes on that whatever the VPN. That is the provider's normal behavior, not a stall.
+
+**Switching services.** When you change a WireGuard key, paste the new one. Leaving the field blank keeps the old
+key, and the tunnel then never connects (gluetun's log shows 0 bytes received from every server).
+
+### What actually matters
+
+The difference between those four never showed in a speed test or a ping. It showed in one thing: **whether video
+kept arriving ahead of real time on a long stream**. In order of importance:
+
+1. **Video kept ahead of real time.** A player plays from what it has in hand. While delivery stays ahead of the
+   video's own clock, the player is fine whatever happens in between. If delivery falls behind for long enough to
+   empty the player's buffer, the picture stops. This is the one number that separates a good VPN from a bad one.
+2. **Silences, judged by what they do.** Every provider sends in lumps, with healthy pauses of 15 seconds and more.
+   A pause is harmless if the video stays ahead through it. A VPN that stalls shows up as silences that make
+   delivery fall behind.
+3. **Lost pings and jitter to the VPN server.** A few percent lost becomes retransmits and stutter; a delay that
+   swings widely makes everything uneven.
+4. **Speed against what the channel needs**, and in particular how far above it the VPN can go: that is the room to
+   catch up after a pause. And how long a channel takes to send its first video.
 
 ### The Test VPN page
 
-The web page has a **Test VPN** page with one button per provider. It tells you what it is about to do and asks
-before it starts:
+The **Test VPN** page measures those things against your own provider, through your own VPN, in about three
+minutes. There is one button per provider. Here is exactly what happens when you press it.
 
-- it fetches the provider's channel list (one login and the list), through the VPN;
-- it picks a channel at random from that list (another one if it does not play), so every run is a fair sample
-  and not a channel you picked because it works;
-- it plays that channel through the VPN for 3 minutes, measuring the silences, how far the video stays ahead of
-  real time, the speed against what the channel needs, and how long the first video took;
-- at the same time it pings the VPN server in use 100 times for lost pings and jitter.
+**Before it starts**, the page tells you what it is about to do and asks you to confirm: it will log in to the
+provider once, use one line of your account for about three minutes, and play the channel as MPEG-TS whatever the
+provider's `Live format` is. Make sure nothing is watching or recording on that provider. Coaxial can only see what
+goes through it: if some device uses the provider directly, the test may cut it off or be refused.
 
-It uses one line of your provider account for those 3 minutes, so it will not start while anything plays on that
-provider, and it stops at once if something starts. Coaxial can only see what goes through it: if a device uses the
-provider directly, the test may cut it off or be refused. The channel is always played as MPEG-TS, whatever the
-provider's `Live format` is. No server check, server move or VPN update runs during the test; if one is under way
-when you press the button, the test waits for it and then starts. A channel whose clock starts over during the test
-(a 24/7 channel moving to its next episode) is dropped and another one is played. If the VPN server does not answer
-pings at all, the test fails and says so: it cannot be tested accurately. Nothing goes to your provider outside the VPN. The result is a
-short list in plain words: good, a weak spot, or a problem, with what each number means. One channel can have a
-bad moment of its own, so if a result surprises you, run it again: it picks another channel.
+1. **It waits for anything that would spoil it.** If Coaxial is checking the VPN servers or moving to another
+   server at that moment, the page says so ("Waiting for the server check to finish") and the test starts right
+   after. It will not start while anything plays on that provider.
+2. **From then on it has the VPN to itself.** No server check, no server move and no VPN client update runs until
+   the test ends, by itself or from the page (those buttons say a test is running). For Coaxial's own timed work
+   the test counts as something playing.
+3. **It fetches the provider's channel list**, through the VPN: one login and the list, the same as `Refresh
+   channel names`.
+4. **It rolls the dice.** The list is shuffled and the test takes the first channel, so every run is a fair sample
+   of the provider and not a channel you picked because you know it works. A channel gets 8 seconds to answer and
+   15 seconds to send its first video. Channels that do not (an event channel with no event on, a channel off the
+   air) are passed over and the next one is tried, up to five. The page lists the ones it skipped and why.
+5. **It plays the channel for 3 minutes through the VPN**, reading it as a player would, as fast as it comes. It
+   reads through ordinary pauses; only 30 seconds with nothing at all ends it (and that is reported as the stall it
+   is). If the channel's own clock starts over during the test (a 24/7 channel moving to its next episode), the
+   measurement cannot run across it, so that channel is dropped and another one is played.
+6. **Meanwhile it pings the VPN server in use 100 times**, from outside the tunnel, about three a second (paced, so a
+   service that drops fast pings does not read as lossy).
+7. **It stops at once if something else needs the line.** If anything starts playing on that provider during the
+   test, the test gives the line up within a second and says so.
+
+**What it measures from the stream:**
+
+- **How far the video is ahead of real time.** Every MPEG-TS channel carries its own clock (the PCR). The test
+  adds up how much of that clock has arrived and compares it with the wall clock, from 10 seconds in (after the
+  channel's opening burst has settled) to the end. It reports the lowest point, and how many times and by how much
+  delivery fell behind.
+- **Every silence:** each stretch with nothing arriving, the longest, and how many lasted 5 and 10 seconds or more.
+- **Speed:** the average and the peak (in one-second steps), against the channel's own rate (its bytes over its
+  own clock).
+- **Time to first video:** from asking for the channel to its first data.
+
+**How it judges them:**
+
+| Check | Good | Weak spot | Problem |
+| --- | --- | --- | --- |
+| Video kept ahead of real time | never fell behind, at least 3 s ahead at its lowest | never fell behind, under 3 s ahead at its lowest | fell behind real time at any point |
+| Silences | the video stayed ahead through every one | | a silence made delivery fall behind |
+| Speed | peak at least 3 times what the channel needs | 1.5 to 3 times | under 1.5 times |
+| Time to first video | 2 s or less | 2 to 5 s | over 5 s |
+| VPN server | under 2% of pings lost, jitter 10 ms or less | 2 to 5% lost, or jitter over 10 ms | 5% or more lost, or jitter over 30 ms |
+
+A VPN server that answers none of the pings fails the test outright: it cannot be measured, and the page says so.
+The overall verdict is the worst of the five: "carried this channel well", "with some weak spots", or "struggled".
+
+**Reading the result.** One channel can have a bad moment of its own, and the provider's servers have bad
+minutes too. If a result surprises you, run it again: it picks another channel. A VPN that really stalls does it on
+every channel, every time.
 
 ### Testing by hand
 
-- **Pings to the VPN server:** `ping -c 100 <server>` from a machine on the VPN; look at the loss and the spread
-  (mdev), not just the average.
+- **Pings to the VPN server:** `ping -c 100 -i 0.35 <server>` from a machine on the VPN; look at the loss and the
+  spread (mdev), not only the average. Some services drop pings sent faster than about four a second.
 - **A long read of a real channel:** `curl -s -o /dev/null -w '%{speed_download}\n' --max-time 300 <channel URL>`
-  through the VPN, or watch the channel for half an hour and note every freeze with the time.
+  through the VPN, or watch a channel for half an hour and write down every freeze with the time.
 - **Same channel, same time, two VPN servers or services:** the only fair comparison. A channel can be bad on its
   own for a while; a VPN that stalls does it on every channel.
-
-### Notes from testing VPN services
-
-These come from one household, one IPTV provider and a few weeks of real viewing in late 2026, through gluetun
-with WireGuard. They are observations, not recommendations: your provider, city and servers will differ. They are
-here so that a stall you see is not blamed on the wrong thing.
-
-- **Windscribe:** the first service tried. Freezes and spinners came shortly after tuning, again and again, over
-  several days, on a Washington server and a Toronto one, and it was dropped. Its speed tests looked fine (11 ms,
-  450 to 640 Mbit/s, no lost pings), so the numbers did not show what the screen did. Coaxial was also younger
-  then.
-- **Proton VPN:** connections went silent for 10 to 15 s roughly every minute on long streams, with nothing
-  arriving and nothing lost, and players spun. This matches gluetun's open issue about Proton WireGuard stalls
-  (#3507).
-- **Mullvad:** mostly steady. One visible stall in about 75 minutes; silent stretches of 10 to 12 s were seen on
-  the stream. Mullvad refuses gluetun's `STREAM_ONLY` filter, and WireGuard needs its addresses filled in.
-- **NordVPN:** no visible stall in several hours of live playback. Set `SERVER_CATEGORIES=Standard VPN servers`:
-  Dedicated IP and Double VPN servers need add-ons, and gluetun skips them otherwise. Nord drops pings sent faster
-  than about 4 a second, so Coaxial paces its pings.
-- **Switching services:** when you change a WireGuard key, paste the new one. Leaving the field blank keeps the old
-  key, and the tunnel then never connects (0 bytes received).
 
 ## VPN client updates
 
