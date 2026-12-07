@@ -97,6 +97,7 @@ func serviceUninstall() int {
 		fmt.Fprintf(stdout, "Remove it by hand:\n  launchctl bootout %s/%s ; rm -f %s\n", gui(), label, plist)
 		return 1
 	}
+	removeFromPath()
 	fmt.Fprintf(stdout, "The coaxial service is removed. Your settings are still in %s.\n", home())
 	return 0
 }
