@@ -77,17 +77,17 @@ func serviceInstall() int {
 	_ = exec.Command("launchctl", "bootout", gui()+"/"+label).Run()
 	_ = exec.Command("launchctl", "unload", plist).Run()
 	if err := os.WriteFile(plist, []byte(plistBody(self)), 0o644); err != nil {
-		fmt.Fprintln(os.Stderr, "coaxial: write launchd plist:", err)
+		fmt.Fprintln(stderr, "coaxial: write launchd plist:", err)
 		return 1
 	}
 	if exec.Command("launchctl", "bootstrap", gui(), plist).Run() != nil {
 		if err := streamRun("launchctl", "load", "-w", plist); err != nil {
-			fmt.Printf("\nCould not load the service. Run Coaxial by hand: %s run\n", self)
+			fmt.Fprintf(stdout, "\nCould not load the service. Run coaxial by hand: %s run\n", self)
 			return 1
 		}
 	}
 	_ = exec.Command("launchctl", "kickstart", "-k", gui()+"/"+label).Run()
-	fmt.Printf("\nCoaxial is running as a service, and starts again whenever you log in.\nWeb page: %s\nLog: coaxial logs (%s)\n", pageURL(), logPath())
+	fmt.Fprintf(stdout, "\ncoaxial is running as a service, and starts again whenever you log in.\nWeb page: %s\nLog: coaxial logs (%s)\n", pageURL(), logPath())
 	return 0
 }
 
@@ -98,12 +98,12 @@ func serviceUninstall() int {
 	_ = os.Remove(plist)
 	// Report what is true: a plist left there reloads at login.
 	if _, err := os.Stat(plist); err == nil {
-		fmt.Printf("The Coaxial service could NOT be removed: %s still exists.\n", plist)
-		fmt.Printf("Remove it by hand:\n  launchctl bootout %s/%s ; rm -f %s\n", gui(), label, plist)
+		fmt.Fprintf(stdout, "The coaxial service could NOT be removed: %s still exists.\n", plist)
+		fmt.Fprintf(stdout, "Remove it by hand:\n  launchctl bootout %s/%s ; rm -f %s\n", gui(), label, plist)
 		return 1
 	}
 	removeFromPath()
-	fmt.Printf("The Coaxial service is removed. Your settings are still in %s.\n", home())
+	fmt.Fprintf(stdout, "The coaxial service is removed. Your settings are still in %s.\n", home())
 	return 0
 }
 
@@ -115,7 +115,7 @@ func serviceInstalled() bool {
 // serviceCtl: start, stop, restart, as corten-matrix's serviceCtlOne does on a Mac.
 func serviceCtl(action string) int {
 	if !serviceInstalled() {
-		fmt.Fprintln(os.Stderr, "coaxial: the service is not installed (coaxial install), or run it with: coaxial run")
+		fmt.Fprintln(stderr, "coaxial: the service is not installed (coaxial install), or run it with: coaxial run")
 		return 1
 	}
 	plist := plistPath()
@@ -150,7 +150,7 @@ func serviceStatus() string {
 
 func followLogs() int {
 	if _, err := os.Stat(logPath()); err != nil {
-		fmt.Fprintln(os.Stderr, "coaxial: no log yet at", logPath())
+		fmt.Fprintln(stderr, "coaxial: no log yet at", logPath())
 		return 1
 	}
 	if streamRun("tail", "-n", "100", "-F", logPath()) != nil {
