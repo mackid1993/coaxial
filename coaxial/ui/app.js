@@ -166,7 +166,7 @@
       chk.querySelector('.ico').innerHTML = icon('refresh', 14);
       upd.querySelector('.ico').innerHTML = icon('up', 14);
     }
-    setText($('#vpn-prog-ver'), 'gluetun ' + p.version);
+    setText($('#vpn-prog-ver'), vpn.native ? 'Coaxial ' + p.version + ', built-in WireGuard' : 'gluetun ' + p.version);
     var sv = vpn.server, pickLine = $('#vpn-pick'), pickBtn = $('#vpn-pick-go');
     pickLine.hidden = !sv;
     if (sv) {
@@ -188,7 +188,7 @@
     var text = '', state = 'ok';
     if (progBusy === 'update') { text = 'Updating. The VPN is reconnecting.'; state = 'new'; }
     else if (progBusy === 'check') text = 'Checking for a newer one.';
-    else if (u.available) { text = 'A newer VPN client is out. It installs by itself once nothing has played for 10 minutes.'; state = 'new'; }
+    else if (u.available) { text = vpn.native ? 'Coaxial ' + (u.newest || '') + ' is out. Update now installs it and starts Coaxial again.' : 'A newer VPN client is out. It installs by itself once nothing has played for 10 minutes.'; state = 'new'; }
     else if (u.error) { text = 'The last check failed, ' + when(u.checked_at) + '.'; state = 'bad'; }
     else if (u.checked_at) text = 'Up to date. Checked ' + when(u.checked_at) + '.';
     setText($('#vpn-prog-text'), text);
@@ -257,12 +257,13 @@
   }
   async function programAct(kind) {
     if (progBusy) return;
-    if (kind === 'update' && !window.confirm('Update the VPN client now? The VPN reconnects, so anything playing stops for a few seconds.')) return;
+    var native = !!(st.data && st.data.vpn && st.data.vpn.native);
+    if (kind === 'update' && !window.confirm(native ? 'Update Coaxial now? Coaxial starts again, so anything playing stops for a few seconds.' : 'Update the VPN client now? The VPN reconnects, so anything playing stops for a few seconds.')) return;
     progBusy = kind; if (st.data) paintProgram(st.data.vpn || {});
     try {
       var r = await api('POST', '/api/vpn/program/' + kind);
       var done = r.ok && !!r.data && r.data.ok !== false;
-      if (kind === 'update') toast(done ? 'The VPN client was updated. The VPN is reconnecting.' : (r.data && r.data.message) || 'The update did not go through.', !done);
+      if (kind === 'update') toast(native && r.data && r.data.message ? r.data.message : done ? 'The VPN client was updated. The VPN is reconnecting.' : (r.data && r.data.message) || 'The update did not go through.', !done);
       else if (r.ok && r.data && r.data.update && !r.data.update.available) toast(r.data.update.error ? 'Could not reach the registry to check.' : 'The VPN client is up to date.', !!r.data.update.error);
     } catch (e) { toast('Could not reach Coaxial.', true); }
     progBusy = '';
@@ -945,7 +946,7 @@
         field({ label: 'Password', path: base + '.password', value: p.password, secret: true, isSet: p.password_set, set: function (v) { p.password = v; } }),
         field({ label: 'Connections you bought', path: base + '.connections', value: p.connections, numeric: true, mono: true, placeholder: 'Required',
           hint: 'How many connections your plan allows. Coaxial never opens more than this.', set: function (v) { p.connections = v; } }),
-        field({ label: 'Local port', path: base + '.port', value: p.port, numeric: true, mono: true, placeholder: '8095', hint: 'Players reach this provider on this port. Docker must open it too: add it as a PORT_n line in the .env file next to your compose file (or as -p in docker run).', set: function (v) { p.port = v; } }),
+        field({ label: 'Local port', path: base + '.port', value: p.port, numeric: true, mono: true, placeholder: '8095', hint: S.native ? 'Players reach this provider on this port. Any free port on this machine.' : 'Players reach this provider on this port. Docker must open it too: add it as a PORT_n line in the .env file next to your compose file (or as -p in docker run).', set: function (v) { p.port = v; } }),
         segmented({ label: 'Live format', path: base + '.live_tv', value: p.live_tv, options: [['ts', 'MPEG-TS', 'good', 'Recommended'], ['hls', 'HLS', 'bad', 'Unsupported']], hint: 'How live channels are sent to players. Use MPEG-TS. HLS is unsupported.', set: function (v) { p.live_tv = v; },
           before: function (v, from) {
             if (v !== 'hls') return Promise.resolve(true);
@@ -1072,7 +1073,7 @@
     LOGLEVELS.forEach(function (x) { sel.appendChild(h('option', { value: x[0], text: x[1] })); });
     sel.value = m.ui.log_level;
     var hint = h('span', { class: 'hint' });
-    function paint() { setText(hint, LOGHINT[m.ui.log_level] + ' Applied at once, without a restart. With the compose file, Docker keeps at most 30 MB of log.'); }
+    function paint() { setText(hint, LOGHINT[m.ui.log_level] + ' Applied at once, without a restart. ' + (S.native ? 'The command coaxial logs shows it.' : 'With the compose file, Docker keeps at most 30 MB of log.')); }
     sel.addEventListener('change', function () { m.ui.log_level = sel.value; paint(); touched('ui.log_level'); });
     paint();
     return h('div', { class: 'field', 'data-path': 'ui.log_level' },
@@ -1185,6 +1186,8 @@
   function addProvider() {
     var ports = S.cur.providers.map(function (p) { return parseInt(p.port, 10) || 0; });
     var next = ports.length ? Math.max.apply(null, ports) + 1 : 8095;
+    var offered = (S.native && S.ports || []).filter(function (n) { return ports.indexOf(n) < 0; }); // (the ports coaxial setup asked for)
+    if (offered.length) next = offered[0];
     S.cur.providers.push({ name: '', url: '', user: '', password: '', password_set: false, port: String(next), connections: '', live_tv: 'ts', advanced: advOf() });
     renderSettings();
     var cards = document.querySelectorAll('.pcard');
@@ -1231,9 +1234,9 @@
     addBtn.addEventListener('click', addProvider);
 
     add(root, [
-      S.socks ? section('SOCKS5 proxy', 'Coaxial runs as a SOCKS5 proxy (MODE=socks5 in the .env file): no IPTV providers and no player login.',
+      S.socks ? section('SOCKS5 proxy', S.native ? 'Coaxial runs as a SOCKS5 proxy (chosen in coaxial setup): no IPTV providers and no player login.' : 'Coaxial runs as a SOCKS5 proxy (MODE=socks5 in the .env file): no IPTV providers and no player login.',
         h('div', { class: 'note', html: icon('info') }, h('span', null, 'Set your app\'s proxy to ', h('code', { text: socksURL(S.socks) }),
-          '. No username or password. The port speaks SOCKS5 only: an app set to http:// or https:// is refused, and the log says why. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. The port is SOCKS_PORT in the .env file, and Docker must publish it too: set PORT_1 to the same port.')))
+          '. No username or password. The port speaks SOCKS5 only: an app set to http:// or https:// is refused, and the log says why. Every connection leaves through the VPN below. Once no traffic has gone through for a while, Coaxial checks the servers and keeps the VPN on the fastest one. ' + (S.native ? 'The port is set in coaxial setup.' : 'The port is SOCKS_PORT in the .env file, and Docker must publish it too: set PORT_1 to the same port.'))))
         : section('Providers', 'Your IPTV services. Each one gets its own local port, and Coaxial opens one connection per channel no matter how many devices watch.',
         m.providers.map(providerCard), addBtn),
 
@@ -1242,7 +1245,7 @@
           combo({ label: 'VPN service', path: 'vpn.service_provider', mono: true, placeholder: 'protonvpn',
             options: function () { return vpnList('providers'); }, get: function () { return v.service_provider; }, set: function (x) { v.service_provider = x; syncCombos(); },
             hint: function (has) { return has ? 'Pick one or type the name your VPN service goes by.' : 'Type the name your VPN service goes by.'; } }),
-          segmented({ label: 'Connection type', path: 'vpn.type', value: v.type || 'openvpn', options: [['wireguard', 'WireGuard'], ['openvpn', 'OpenVPN']], set: function (x) { v.type = x; renderSettings(); refreshBar(); } }),
+          segmented({ label: 'Connection type', path: 'vpn.type', value: v.type || (S.native ? 'wireguard' : 'openvpn'), options: S.native ? [['wireguard', 'WireGuard']] : [['wireguard', 'WireGuard'], ['openvpn', 'OpenVPN']], set: function (x) { v.type = x; renderSettings(); refreshBar(); } }),
           wg ? field({ label: 'WireGuard private key', path: 'vpn.wireguard_private_key', value: v.wireguard_private_key, secret: true, isSet: v.wireguard_private_key_set, mono: true, span: true, set: function (x) { v.wireguard_private_key = x; } }) : null,
           wg ? field({ label: 'WireGuard addresses', path: 'vpn.wireguard_addresses', value: v.wireguard_addresses, mono: true, span: true, placeholder: '10.2.0.2/32', hint: 'The interface address from your VPN account.', set: function (x) { v.wireguard_addresses = x; } }) : null,
           !wg ? field({ label: 'OpenVPN username', path: 'vpn.openvpn_user', value: v.openvpn_user, mono: true, hint: 'The OpenVPN username from your VPN account. It is often not your account email.', set: function (x) { v.openvpn_user = x; } }) : null,
@@ -1271,7 +1274,7 @@
 
       section('Web interface', 'Where this page is served, and how much goes into the container\'s log.',
         h('div', { class: 'card panel' }, h('div', { class: 'grid' },
-          field({ label: 'Port', path: 'ui.port', value: m.ui.port, numeric: true, mono: true, placeholder: '8195', hint: 'Docker must open it too: UI_PORT in the .env file. After a change, this page is served on the new port only: open it there.', set: function (x) { m.ui.port = x; } }),
+          field({ label: 'Port', path: 'ui.port', value: m.ui.port, numeric: true, mono: true, placeholder: '8195', hint: S.native ? 'After a change, this page is served on the new port only: open it there.' : 'Docker must open it too: UI_PORT in the .env file. After a change, this page is served on the new port only: open it there.', set: function (x) { m.ui.port = x; } }),
           logLevelField(m))))
     ]);
     paintErrors(); paintServers();
@@ -1285,6 +1288,7 @@
       if (!r.ok || !r.data) throw new Error('bad settings');
       S.base = normalize(r.data); S.cur = clone(S.base); S.problem = r.data.problem || '';
       S.socks = r.data.mode === 'socks5' ? r.data.socks_port : 0;
+      S.native = !!r.data.native; S.ports = r.data.ports || [];
       S.errors = {}; S.general = [];
     } catch (e) {
       S.failed = true;
@@ -1363,7 +1367,7 @@
     }
     S.portWarn = {}; bad.forEach(function (p) { S.portWarn[p] = 1; });
     paintPortWarn();
-    if (bad.length) toast('Saved, but port ' + bad.join(', ') + (bad.length > 1 ? ' do' : ' does') + ' not answer from this browser. Docker is probably not publishing ' + (bad.length > 1 ? 'them' : 'it') + '.', true);
+    if (bad.length) toast('Saved, but port ' + bad.join(', ') + (bad.length > 1 ? ' do' : ' does') + ' not answer from this browser. ' + (S.native ? 'Another program may be using ' + (bad.length > 1 ? 'them' : 'it') + ', or a firewall blocks ' + (bad.length > 1 ? 'them' : 'it') + '.' : 'Docker is probably not publishing ' + (bad.length > 1 ? 'them' : 'it') + '.'), true);
   }
   function paintPortWarn() {
     document.querySelectorAll('.port-warn').forEach(function (n) { n.remove(); });
@@ -1371,7 +1375,9 @@
     document.querySelectorAll('.pcard').forEach(function (card, i) {
       var p = S.cur && S.cur.providers[i];
       if (!p || !warn[String(p.port)]) return;
-      card.appendChild(h('div', { class: 'note port-warn', html: icon('alert') }, h('span', null,
+      card.appendChild(S.native ? h('div', { class: 'note port-warn', html: icon('alert') }, h('span', null,
+        'Port ' + p.port + ' does not answer from this browser. Another program may be using it, or a firewall on this machine blocks it.'))
+        : h('div', { class: 'note port-warn', html: icon('alert') }, h('span', null,
         'Port ' + p.port + ' does not answer from this browser. If Docker has not opened it, add a line such as ',
         h('code', { text: 'PORT_3=' + p.port }), ' (the next free PORT_n) to the ', h('code', { text: '.env' }), ' file next to your compose file, or ',
         h('code', { text: '-p ' + p.port + ':' + p.port }), ' to docker run, then recreate the container.')));
@@ -1393,7 +1399,7 @@
       try {
         var t = await api('POST', '/api/port/try?port=' + port);
         if (t.ok && !(await reach(port)) && !(await reach(port))) shut.push({ field: 'providers[' + pi + '].port',
-          message: 'Port ' + port + ' is not opened by Docker. Add a line such as PORT_3=' + port + ' (the next free PORT_n) to the .env file next to your compose file (or -p ' + port + ':' + port + ' to docker run), recreate the container, then save again.' });
+          message: S.native ? 'Port ' + port + ' does not answer from this browser: a firewall on this machine may block it. Allow it, then save again.' : 'Port ' + port + ' is not opened by Docker. Add a line such as PORT_3=' + port + ' (the next free PORT_n) to the .env file next to your compose file (or -p ' + port + ':' + port + ' to docker run), recreate the container, then save again.' });
       } catch (e) { /* the check could not run: let the save go on, the check after saving still warns */ }
     }
     // The page's own port: after saving, the page moves there. If Docker does not open it, the page would be
@@ -1403,7 +1409,7 @@
       try {
         var u = await api('POST', '/api/port/try?port=' + uiNew);
         if (u.ok && !(await reach(uiNew)) && !(await reach(uiNew))) shut.push({ field: 'ui.port',
-          message: 'Port ' + uiNew + ' is not opened by Docker, so this page could not be reached there. Set UI_PORT=' + uiNew + ' in the .env file next to your compose file (or -p ' + uiNew + ':' + uiNew + ' to docker run), recreate the container, then save again.' });
+          message: S.native ? 'Port ' + uiNew + ' does not answer from this browser, so this page could not be reached there: a firewall on this machine may block it.' : 'Port ' + uiNew + ' is not opened by Docker, so this page could not be reached there. Set UI_PORT=' + uiNew + ' in the .env file next to your compose file (or -p ' + uiNew + ':' + uiNew + ' to docker run), recreate the container, then save again.' });
       } catch (e) { /* the check could not run */ }
     }
     if (shut.length) { S.saving = false; setErrors(shut); return; }

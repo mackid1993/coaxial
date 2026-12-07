@@ -31,8 +31,11 @@ import (
 	"time"
 )
 
+// insideSocket: where the launcher asks the proxy part what is playing (never on the network). (A native build
+// puts it in a folder of its own: an address starting with @ exists on Linux only.)
+var insideSocket = "@coaxial-proxy"
+
 const (
-	insideSocket = "@coaxial-proxy" // where the launcher asks the proxy part what is playing (never on the network)
 	// downloadingNote: what the page says while no copy of the VPN program is in yet (see ensureProgram).
 	downloadingNote = "Downloading the VPN program (gluetun). Hold on: the VPN starts as soon as it is in."
 )
@@ -53,6 +56,11 @@ func main() {
 
 // mainCode: what the program does for its first argument, and the code it ends with.
 func mainCode(mode string) int {
+	if nativeMain != nil {
+		if code, done := nativeMain(mode); done {
+			return code
+		}
+	}
 	switch mode {
 	case "":
 		code := runLauncher()
@@ -624,7 +632,8 @@ func (l *launcher) startProxy() {
 	if tz := os.Getenv("TZ"); tz != "" {
 		cmd.Env = append(cmd.Env, "TZ="+tz)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	cmd.Env = append(cmd.Env, partEnv(l.dir)...)
+	cmd.SysProcAttr = partAttr()
 	if os.Getuid() == 0 { // it needs no privileges
 		cmd.SysProcAttr.Credential = &syscall.Credential{Uid: 65534, Gid: 65534}
 		if socksPort == 0 { // (channel names: the proxy part's only)
@@ -973,6 +982,9 @@ func (l *launcher) apiSettings(w http.ResponseWriter, r *http.Request) {
 		if socksPort != 0 { // (the page leaves out providers and the player login)
 			m["mode"], m["socks_port"] = "socks5", socksPort
 		}
+		if nativeVPN {
+			m["native"], m["ports"] = true, suggestedPorts
+		}
 		writeJSON(w, 200, m)
 	case "PUT":
 		fail := func(status int, errs ...fieldError) {
@@ -1063,6 +1075,9 @@ func (l *launcher) apiStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if note != "" {
 		vpn["note"] = note
+	}
+	if nativeVPN {
+		vpn["native"] = true
 	}
 	out := map[string]any{"vpn": vpn, "providers": []any{}, "playing": []any{}, "version": version}
 	if socksPort != 0 {
@@ -1302,7 +1317,7 @@ func (l *launcher) askGluetun(method, path, body string) (string, error) {
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	r, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	r, err := (&http.Client{Timeout: 10 * time.Second, Transport: controlTransport}).Do(req)
 	if err != nil {
 		return "", errors.New("gluetun's control page does not answer")
 	}
@@ -1355,7 +1370,7 @@ func (l *launcher) apiRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func readOptions(dir string, stored bool, gluetun string) *vpnOptions {
-	o := &vpnOptions{Providers: []string{}, Types: []string{"wireguard", "openvpn"}, Countries: map[string][]string{},
+	o := &vpnOptions{Providers: []string{}, Types: vpnTypes, Countries: map[string][]string{},
 		Regions: map[string][]string{}, Cities: map[string][]string{}, Updated: map[string]string{}}
 	servers := map[string][]serverEntry{}
 	if stored {

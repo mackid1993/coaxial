@@ -1,0 +1,182 @@
+name: Native builds (experimental)
+
+# Coaxial as a program for macOS and Linux, without Docker (go build -tags native: see coaxial/native.go).
+# The Docker image is built by docker-build.yml and is not touched here.
+#
+# Every push that changes the program builds it and runs its native tests and the end-to-end check (a real
+# WireGuard tunnel to a stand-in VPN server and provider) on Linux and on macOS. A release is made only when
+# started by hand: gh workflow run native.yml -f release=true
+#
+# Signing and notarizing the macOS program needs these repository secrets (without them the Mac zip is built
+# unsigned and the release says so):
+#   MACOS_CERT_P12       base64 of the Developer ID Application certificate with its private key (.p12)
+#   MACOS_CERT_PASSWORD  the .p12's password
+#   ASC_KEY_P8           the App Store Connect API key (.p8 contents)
+#   ASC_KEY_ID           its key ID
+#   ASC_ISSUER_ID        its issuer ID
+
+on:
+  push:
+    branches: [main]
+    paths: ['coaxial/**', '.github/workflows/native.yml']
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish a GitHub release with the Linux and macOS zips
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: coaxial
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: coaxial/go.mod
+          cache-dependency-path: coaxial/go.sum
+      - name: Fetch the VPN services' server lists (gluetun's published data)
+        run: go run ./internal/fetchservers nativeservers
+      - name: Build
+        run: CGO_ENABLED=0 go build -tags native -o "$RUNNER_TEMP/coaxial" .
+      - name: Native tests
+        if: runner.os == 'Linux' # (the package's other tests are Linux-only, and go test builds them all)
+        run: CGO_ENABLED=0 go test -tags native -count=1 -v -run '^TestNative' .
+      - name: End to end through a real tunnel
+        run: go run ./internal/nativee2e "$RUNNER_TEMP/coaxial"
+
+  prepare:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: echo "version=v$(date -u +'%Y.%m.%d.%H%M')" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        arch: [amd64, arm64]
+    defaults:
+      run:
+        working-directory: coaxial
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: coaxial/go.mod
+          cache-dependency-path: coaxial/go.sum
+      - name: Build
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          printf '%s\n' "$VERSION" > VERSION
+          go run ./internal/fetchservers nativeservers
+          mkdir -p "$RUNNER_TEMP/out/coaxial"
+          CGO_ENABLED=0 GOOS=linux GOARCH=${{ matrix.arch }} go build -tags native -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/out/coaxial/coaxial" .
+          cp native-dist/* ../LICENSE ../ACKNOWLEDGMENTS.md "$RUNNER_TEMP/out/coaxial/"
+          cd "$RUNNER_TEMP/out" && zip -r9 "coaxial-linux-${{ matrix.arch }}.zip" coaxial
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out/coaxial-linux-${{ matrix.arch }}.zip
+          retention-days: 1
+
+  macos:
+    needs: prepare
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: coaxial
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: coaxial/go.mod
+          cache-dependency-path: coaxial/go.sum
+      - name: Build (one program for Apple silicon and Intel)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          printf '%s\n' "$VERSION" > VERSION
+          go run ./internal/fetchservers nativeservers
+          for a in arm64 amd64; do
+            CGO_ENABLED=0 GOOS=darwin GOARCH=$a go build -tags native -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/coaxial-$a" .
+          done
+          mkdir -p "$RUNNER_TEMP/out/coaxial"
+          lipo -create -output "$RUNNER_TEMP/out/coaxial/coaxial" "$RUNNER_TEMP/coaxial-arm64" "$RUNNER_TEMP/coaxial-amd64"
+          cp native-dist/* ../LICENSE ../ACKNOWLEDGMENTS.md "$RUNNER_TEMP/out/coaxial/"
+      - name: Sign and notarize
+        env:
+          CERT: ${{ secrets.MACOS_CERT_P12 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          ASC_KEY: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          cd "$RUNNER_TEMP/out"
+          if [ -z "$CERT" ] || [ -z "$ASC_KEY" ]; then
+            echo "No signing secrets: the macOS program is not signed or notarized." | tee unsigned.txt
+            ditto -c -k --keepParent coaxial coaxial-macos-universal.zip
+            exit 0
+          fi
+          KC="$RUNNER_TEMP/sign.keychain-db"; KP=$(openssl rand -hex 16)
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          printf '%s' "$CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KP" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          ID=$(security find-identity -v -p codesigning "$KC" | awk -F'"' '/Developer ID Application/ {print $2; exit}')
+          codesign --force --options runtime --timestamp --sign "$ID" coaxial/coaxial
+          codesign --verify --strict --verbose=2 coaxial/coaxial
+          ditto -c -k --keepParent coaxial coaxial-macos-universal.zip
+          printf '%s' "$ASC_KEY" > "$RUNNER_TEMP/key.p8"
+          xcrun notarytool submit coaxial-macos-universal.zip --key "$RUNNER_TEMP/key.p8" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER" --wait --timeout 30m
+          rm -f "$RUNNER_TEMP/cert.p12" "$RUNNER_TEMP/key.p8"
+          security delete-keychain "$KC"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            ${{ runner.temp }}/out/coaxial-macos-universal.zip
+            ${{ runner.temp }}/out/unsigned.txt
+          if-no-files-found: ignore
+          retention-days: 1
+
+  release:
+    needs: [prepare, linux, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          cd dist
+          sha256sum coaxial-*.zip > SHA256SUMS
+          cat SHA256SUMS
+          NOTE="Coaxial $VERSION for macOS and Linux, without Docker. Experimental: the Docker image is the recommended way to run Coaxial. WireGuard only. Unzip, then run ./coaxial setup."
+          [ -f unsigned.txt ] && NOTE="$NOTE The macOS program in this release is not signed or notarized."
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Coaxial $VERSION (native, experimental)" --notes "$NOTE" coaxial-*.zip SHA256SUMS
