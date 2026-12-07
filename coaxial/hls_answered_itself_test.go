@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // A provider that answers a live channel's HLS playlist itself, at the channel's own address, instead of sending
@@ -175,6 +176,19 @@ func hlsCounts(t *testing.T, sentOn bool) {
 		}
 	}
 	mu.Unlock()
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		mu.Lock() // (the dropped channel closes on its own goroutine: asked for at once, it could still count)
+		open := 0
+		for _, ch := range channels {
+			if ch.provider == f.base {
+				open++
+			}
+		}
+		mu.Unlock()
+		if open == 0 {
+			break
+		}
+	}
 	if status, _ := playHLS(t, base, "192.0.2.2", "/live/tv/easy/13.m3u8"); status != 200 {
 		t.Errorf("another device's channel once the TV's had not been asked for in %d s: %d, want 200", int(hlsIdle)+1, status)
 	}
