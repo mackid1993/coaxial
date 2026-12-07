@@ -54,9 +54,8 @@ the tunnel.
 
 For people who would rather not run Docker. Download the file for your system from the
 [releases](https://github.com/mackid1993/coaxial/releases) (a zip for macOS, a `.tar.gz` for Linux: `tar xzf` it),
-and run `./coaxial setup` in the folder it makes. It asks whether you
-want the IPTV proxy or SOCKS5 and which ports to use, then offers to install itself as a service. Everything it keeps
-stays in the folder you unzipped it to. `./coaxial help` lists the other commands.
+and run `./coaxial setup` in the folder it makes. Step by step, and every command: [Run it without
+Docker](#run-it-without-docker-macos-and-linux).
 
 The VPN here is not gluetun: it is WireGuard built into the program
 ([wireguard-go](https://git.zx2c4.com/wireguard-go) on [gVisor](https://gvisor.dev)'s network stack), using gluetun's
@@ -220,6 +219,72 @@ Ports are set in `.env`, never in the compose file. Each provider needs its own.
 Open `http://<this machine>:8195` (or the `UI_PORT` you set in `.env`). Enter your VPN and provider settings and save.
 In each player, add an Xtream login with the address `http://<this machine>:<the provider's port>` and the player login
 you chose.
+
+## Run it without Docker (macOS and Linux)
+
+Experimental: see [Docker, macOS or Linux](#docker-macos-or-linux) for what this build gives up. Download the file for
+your system from the [latest release](https://github.com/mackid1993/coaxial/releases/latest), unpack it where you want
+Coaxial to live, and run `coaxial setup` in the folder it makes. Everything Coaxial keeps stays in that folder.
+
+**macOS** (Apple silicon and Intel):
+
+```
+cd ~
+curl -LO https://github.com/mackid1993/coaxial/releases/latest/download/coaxial-macos-universal.zip
+unzip coaxial-macos-universal.zip
+cd coaxial
+./coaxial setup
+```
+
+**Linux** (use `arm64` in place of `amd64` on a Raspberry Pi or another ARM machine):
+
+```
+cd ~
+curl -LO https://github.com/mackid1993/coaxial/releases/latest/download/coaxial-linux-amd64.tar.gz
+tar xzf coaxial-linux-amd64.tar.gz
+cd coaxial
+./coaxial setup
+```
+
+`setup` asks how you use Coaxial (the IPTV proxy, or a SOCKS5 proxy), then the ports: for the IPTV proxy, how many
+providers and a port for each, and a port for the web page. It suggests a port at every step (8095, 8096, ... for
+providers, 8195 for the page, 1080 for SOCKS5); press Enter to take it. It writes your answers to `coaxial.json`, then
+offers to install Coaxial as a service, so it starts by itself from then on, and to put `coaxial` on your PATH.
+
+Then open `http://<this machine>:8195` (or the page port you chose; `coaxial url` prints it), enter your VPN and
+provider settings and save, as with Docker. In each player, add an Xtream login with the address
+`http://<this machine>:<the provider's port>` and the player login you chose. To change the ports later, run
+`coaxial setup` again, then `coaxial restart`.
+
+The folder after setup:
+
+- `coaxial`: the program.
+- `coaxial.json`: your answers to `setup`.
+- `config/`: `settings.json` (the same file as the Docker image's) and the VPN services' server lists.
+- `coaxial.log`: the log, kept to 30 MB.
+
+### Commands
+
+| Command | What it does |
+|---|---|
+| `coaxial setup` | Asks IPTV proxy or SOCKS5, and the ports, and writes `coaxial.json`. Offers to install the service. Run it again to change your answers. |
+| `coaxial run` | Runs Coaxial in this terminal until you press Ctrl-C. Use it to try Coaxial before installing the service. |
+| `coaxial install` | Installs the service and starts it. macOS: a LaunchAgent, which starts when you log in. Linux: a systemd service, which starts at boot (a user service, or a system service in an LXC container or as root). Offers to link `coaxial` into `/usr/local/bin` so it works from any folder. |
+| `coaxial uninstall` | Stops and removes the service and the `/usr/local/bin` link. Your folder and settings stay. |
+| `coaxial start` | Starts the service. |
+| `coaxial stop` | Stops the service. |
+| `coaxial restart` | Restarts the service (after `coaxial setup`, for example). |
+| `coaxial status` | Whether the service is running, and the web page's address. |
+| `coaxial logs` | Shows the last 100 lines of the log and follows it. Ctrl-C to leave. |
+| `coaxial update` | Installs the newest Coaxial from GitHub: checks it against the release's checksums, puts it in place of this one and restarts the service. The web page's `Update now` does the same. |
+| `coaxial update check` | Only says whether a newer Coaxial is out. Coaxial also checks once a day by itself, and the web page shows it. |
+| `coaxial url` | Prints the web page's address. |
+| `coaxial version` | Prints this version. |
+| `coaxial help` | Lists these commands. |
+
+Commands that change the service (`install`, `uninstall`, `start`, `stop`, `restart`) need no administrator password
+on a Mac. On Linux they may ask for your password through `sudo` when the service is a system one. Linking into
+`/usr/local/bin` may ask for it on either.
 
 ## SOCKS5 mode
 
