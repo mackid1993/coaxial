@@ -1,4 +1,4 @@
-# Coaxial: IPTV through a VPN, in one container.
+# coaxial: IPTV through a VPN, in one container.
 # Providers and VPN settings are entered in the web page and kept in config/settings.json.
 # The ports Docker opens are set in .env, next to this file. You never edit ports here.
 services:

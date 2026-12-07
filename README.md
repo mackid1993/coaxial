@@ -7,21 +7,21 @@
   </picture>
 </p>
 
-Coaxial puts your IPTV providers behind a VPN without installing anything on your devices. It is one container that
+coaxial puts your IPTV providers behind a VPN without installing anything on your devices. It is one container that
 runs the VPN ([gluetun](https://github.com/qdm12/gluetun)) for you, downloaded from gluetun's own registry when the
 container first starts: one image, one folder, one settings file. Your players log
-in to Coaxial with one login that you choose, instead of logging in to the provider. The part of Coaxial that talks to
+in to coaxial with one login that you choose, instead of logging in to the provider. The part of coaxial that talks to
 your providers is started only after the VPN is up.
 
 What it does:
 
 - **One VPN for every device.** TVs, phones and media servers need no VPN app. They reach the providers through
-  Coaxial, and Coaxial reaches them through the VPN.
+  coaxial, and coaxial reaches them through the VPN.
 - **One provider connection per channel.** Every device watching or recording the same live channel shares one
   connection to the provider, so a second TV on a channel does not use up a second connection.
-- **The stream is passed on as the provider sends it.** Coaxial is a proxy, not a player. It does not rewrite the
+- **The stream is passed on as the provider sends it.** coaxial is a proxy, not a player. It does not rewrite the
   video, hold it back or reconnect on a player's behalf: what your provider sends is what your player gets.
-- **The closest healthy VPN server, kept up to date.** Pick your cities and Coaxial pings every server in them every
+- **The closest healthy VPN server, kept up to date.** Pick your cities and coaxial pings every server in them every
   3 hours, playing or not, and keeps you on the closest one that is not dropping packets. It moves only once nothing
   is playing, or when you press `Switch now`.
 - **The VPN client stays current.** A newer gluetun is downloaded, checked and installed by itself when nothing is
@@ -62,13 +62,13 @@ What it does:
 
 ## Docker, macOS or Linux
 
-Coaxial comes two ways: as a Docker image, and as a program you run straight on a Mac or a Linux machine. The
+coaxial comes two ways: as a Docker image, and as a program you run straight on a Mac or a Linux machine. The
 proxy, the web page, the settings, the server picker and the status page are the same code in both. What differs is
 the VPN underneath.
 
 ### Docker (recommended)
 
-**This is the main way to run Coaxial, and the one that gets the most testing.** Everything else in this README is
+**This is the main way to run coaxial, and the one that gets the most testing.** Everything else in this README is
 written for it. The VPN is [gluetun](https://github.com/qdm12/gluetun), the most widely used VPN container, inside the
 container's own network: nothing on the machine changes, and nothing in the container can get out except through
 the tunnel.
@@ -88,7 +88,7 @@ Docker](#run-it-without-docker-macos-and-linux).
 The VPN here is not gluetun: it is WireGuard built into the program
 ([wireguard-go](https://git.zx2c4.com/wireguard-go) on [gVisor](https://gvisor.dev)'s network stack), using gluetun's
 own server lists. It makes no network interface, needs no administrator rights and no VPN app, and does not touch
-the machine's own traffic: only Coaxial's connections to your providers go through the tunnel. With the tunnel down,
+the machine's own traffic: only coaxial's connections to your providers go through the tunnel. With the tunnel down,
 those connections fail; they never go out over your home connection instead.
 
 What you give up compared with Docker:
@@ -102,17 +102,17 @@ What you give up compared with Docker:
 - **Plain DNS inside the tunnel**, to your VPN service's DNS servers (`DNS_UPSTREAM_PLAIN_ADDRESSES` under the VPN's
   extra variables) or else Cloudflare's. Lookups never reach your home connection's DNS. gluetun can encrypt DNS too.
 - **IPv4 only** inside the tunnel.
-- **Updates when you ask.** Coaxial checks GitHub once a day and the web page says when a newer version is out.
+- **Updates when you ask.** coaxial checks GitHub once a day and the web page says when a newer version is out.
   `Update now`, or `coaxial update`, downloads it, checks it against the release's checksums and starts it. Nothing
   installs by itself.
 
 **macOS:** a universal program (Apple silicon and Intel), signed and notarized. `coaxial install` adds a LaunchAgent,
-so Coaxial starts when you log in and comes back if it ever stops; no administrator password is needed. For a Mac
+so coaxial starts when you log in and comes back if it ever stops; no administrator password is needed. For a Mac
 that should run it with nobody logged in, turn on automatic login. The log is `coaxial.log` next to the program.
 
 **Linux:** amd64 and arm64. `coaxial install` adds a systemd service: a user service that starts at boot (lingering
 is turned on for you), or a system service where there is no user session, such as an LXC container or root. To pick
-the closest VPN server, Coaxial pings without administrator rights; some systems do not allow that by default, and
+the closest VPN server, coaxial pings without administrator rights; some systems do not allow that by default, and
 `coaxial setup` prints the one line that does. The log is `coaxial.log` next to the program.
 
 On both, the log is kept to 30 MB: it starts a new file past 10 MB and keeps the two before it, as the Docker image
@@ -122,12 +122,12 @@ does.
 
 Each provider's `Live format` is MPEG-TS or HLS; set your players to match. **MPEG-TS is recommended: it has been
 put through its paces.** A live channel is then one plain stream from the provider, shared by every device on it,
-and Coaxial only passes bytes on. Nearly every provider offers it.
+and coaxial only passes bytes on. Nearly every provider offers it.
 
 **HLS is supported, and has had less testing than MPEG-TS.** HLS is a playlist of addresses that the player reads
 again every few seconds, plus a few seconds of video per request, so a proxy has to take part: every address is
-pointed back at Coaxial (so the video stays inside the VPN and your login stays hidden), and the provider's session
-is shared. Coaxial does that much and no more:
+pointed back at coaxial (so the video stays inside the VPN and your login stays hidden), and the provider's session
+is shared. coaxial does that much and no more:
 
 - On an `hls` provider, every device on a channel shares one session at the provider. Each device downloads the
   video pieces for itself. A recorder or player that asks for MPEG-TS is fed from that same session, each piece
@@ -139,13 +139,13 @@ is shared. Coaxial does that much and no more:
 
 ## Read this first: there is no login
 
-Coaxial has no authentication at all. Anyone who can reach its web page can change every setting. Anyone who can reach
+coaxial has no authentication at all. Anyone who can reach its web page can change every setting. Anyone who can reach
 a provider port can open the status page on it and can try the player login.
 
 - Only run it in an environment you fully control and trust.
 - Keep it on your own network. Never forward its ports from the internet.
 - Your provider logins, VPN keys and passwords are stored in `settings.json`, in the folder you mount, as plain text.
-  They cannot be hashed, because Coaxial has to send them on to the provider and the VPN service.
+  They cannot be hashed, because coaxial has to send them on to the provider and the VPN service.
 - Protect that file and that folder. Only the account that runs the container should be able to read them. When the
   web page saves the file, it is written readable by its owner only (mode 600). A file you write by hand keeps the
   permissions you gave it.
@@ -159,7 +159,7 @@ also in this repository as [`compose.yaml`](compose.yaml) and [`.env.example`](.
 <summary><code>compose.yaml</code></summary>
 
 ```yaml
-# Coaxial: IPTV through a VPN, in one container.
+# coaxial: IPTV through a VPN, in one container.
 # Providers and VPN settings are entered in the web page and kept in config/settings.json.
 # The ports Docker opens are set in .env, next to this file. You never edit ports here.
 services:
@@ -214,7 +214,7 @@ services:
 <summary><code>.env</code></summary>
 
 ```
-# Coaxial: the ports Docker opens for it. Copy this file to .env, change or add a line,
+# coaxial: the ports Docker opens for it. Copy this file to .env, change or add a line,
 # then run: docker compose up -d
 # Provider logins and VPN settings are NOT here: they are entered in the web page.
 
@@ -230,7 +230,7 @@ PORT_2=8096
 UI_PORT=8195
 
 # ---- SOCKS5 mode (leave these out for the IPTV proxy) ---------------------------
-# MODE=socks5 turns Coaxial into a SOCKS5 proxy whose way out is the VPN, with no
+# MODE=socks5 turns coaxial into a SOCKS5 proxy whose way out is the VPN, with no
 # providers and no player login. Set PORT_1 to the same port as SOCKS_PORT so
 # Docker opens it, and leave out the other PORT_n lines. Your app's proxy is then:
 #   socks5://<this machine's address>:1080
@@ -252,7 +252,7 @@ you chose.
 
 Experimental: see [Docker, macOS or Linux](#docker-macos-or-linux) for what this build gives up. Download the file for
 your system from the [latest release](https://github.com/mackid1993/coaxial/releases/latest), unpack it where you want
-Coaxial to live, and run `coaxial setup` in the folder it makes. Everything Coaxial keeps stays in that folder.
+coaxial to live, and run `coaxial setup` in the folder it makes. Everything coaxial keeps stays in that folder.
 
 **macOS** (Apple silicon and Intel):
 
@@ -274,10 +274,10 @@ cd coaxial
 ./coaxial setup
 ```
 
-`setup` asks how you use Coaxial (the IPTV proxy, or a SOCKS5 proxy), then the ports: for the IPTV proxy, how many
+`setup` asks how you use coaxial (the IPTV proxy, or a SOCKS5 proxy), then the ports: for the IPTV proxy, how many
 providers and a port for each, and a port for the web page. It suggests a port at every step (8095, 8096, ... for
 providers, 8195 for the page, 1080 for SOCKS5); press Enter to take it. It writes your answers to `coaxial.json`, then
-offers to install Coaxial as a service, so it starts by itself from then on, and to put `coaxial` on your PATH.
+offers to install coaxial as a service, so it starts by itself from then on, and to put `coaxial` on your PATH.
 
 Then open `http://<this machine>:8195` (or the page port you chose; `coaxial url` prints it), enter your VPN and
 provider settings and save, as with Docker. In each player, add an Xtream login with the address
@@ -296,7 +296,7 @@ The folder after setup:
 | Command | What it does |
 |---|---|
 | `coaxial setup` | Asks IPTV proxy or SOCKS5, and the ports, and writes `coaxial.json`. Offers to install the service. Run it again to change your answers. |
-| `coaxial run` | Runs Coaxial in this terminal until you press Ctrl-C. Use it to try Coaxial before installing the service. |
+| `coaxial run` | Runs coaxial in this terminal until you press Ctrl-C. Use it to try coaxial before installing the service. |
 | `coaxial install` | Installs the service and starts it. macOS: a LaunchAgent, which starts when you log in. Linux: a systemd service, which starts at boot (a user service, or a system service in an LXC container or as root). Offers to link `coaxial` into `/usr/local/bin` so it works from any folder. |
 | `coaxial uninstall` | Stops and removes the service and the `/usr/local/bin` link. Your folder and settings stay. |
 | `coaxial start` | Starts the service. |
@@ -304,8 +304,8 @@ The folder after setup:
 | `coaxial restart` | Restarts the service (after `coaxial setup`, for example). |
 | `coaxial status` | Whether the service is running, and the web page's address. |
 | `coaxial logs` | Shows the last 100 lines of the log and follows it. Ctrl-C to leave. |
-| `coaxial update` | Installs the newest Coaxial from GitHub: checks it against the release's checksums, puts it in place of this one and restarts the service. The web page's `Update now` does the same. |
-| `coaxial update check` | Only says whether a newer Coaxial is out. Coaxial also checks once a day by itself, and the web page shows it. |
+| `coaxial update` | Installs the newest coaxial from GitHub: checks it against the release's checksums, puts it in place of this one and restarts the service. The web page's `Update now` does the same. |
+| `coaxial update check` | Only says whether a newer coaxial is out. coaxial also checks once a day by itself, and the web page shows it. |
 | `coaxial url` | Prints the web page's address. |
 | `coaxial version` | Prints this version. |
 | `coaxial help` | Lists these commands. |
@@ -317,7 +317,7 @@ on a Mac. On Linux they may ask for your password through `sudo` when the servic
 ## SOCKS5 mode
 
 Some apps take a proxy instead of an Xtream login, and many VPN services (Proton VPN among them) offer none of
-their own. With `MODE=socks5`, the same Coaxial image becomes a proxy whose way out is the VPN, with the same VPN
+their own. With `MODE=socks5`, the same coaxial image becomes a proxy whose way out is the VPN, with the same VPN
 client, the same server picking and the same web page. There are no providers and no player login in this mode.
 It speaks SOCKS5 only.
 
@@ -356,7 +356,7 @@ How it behaves:
   long as the app and the server keep it. A server that has gone away without closing is noticed by TCP itself in
   about 25 to 30 seconds (keepalive probes and an unacknowledged-data limit), and when the VPN comes back up on a
   new link every open connection is closed at once, so apps connect again straight away.
-- **No login, like the rest of Coaxial.** Keep the port on your own network and never forward it from the
+- **No login, like the rest of coaxial.** Keep the port on your own network and never forward it from the
   internet. The container itself (127.0.0.1, where the VPN's name service lives) cannot be reached through it.
 - **What counts as playing is traffic:** any byte through the proxy in the last 30 seconds. A move to a better
   server waits until nothing has gone through for about five and a half minutes (30 seconds plus the usual 5
@@ -368,14 +368,14 @@ How it behaves:
 
 ### How the proxy is built
 
-The proxy is not written for Coaxial: it is [go-socks5](https://github.com/things-go/go-socks5) (MIT), the things-go
+The proxy is not written for coaxial: it is [go-socks5](https://github.com/things-go/go-socks5) (MIT), the things-go
 project's maintained version of Armon Dadgar's original `armon/go-socks5`, used unchanged. It is a Go module pinned in
 `coaxial/go.mod` to release `v0.1.4` (commit `c55bfd8f4a5b`), and `coaxial/go.sum` holds the checksum of that exact
 source: every build downloads it and refuses to build if one byte differs. It never moves on its own. To take a newer
 one: `go get github.com/things-go/go-socks5@<version or commit>` in `coaxial/`, run the tests, commit. Only CONNECT is
 turned on.
 
-What Coaxial adds is only the door in front of it: a client that does not speak SOCKS5 is refused and told why in the
+What coaxial adds is only the door in front of it: a client that does not speak SOCKS5 is refused and told why in the
 log; connections go out through a dialer that goes through the VPN, refuses the container itself and gives every
 connection the TCP dead-peer settings above; every byte either way counts as traffic for the server picking above;
 and a VPN relink closes every connection. See `ACKNOWLEDGMENTS.md` for the authors and license.
@@ -384,10 +384,10 @@ and a VPN relink closes every connection. See `ACKNOWLEDGMENTS.md` for the autho
 
 **Status** shows whether the VPN is up, where it comes out (city, country, IP address, network, ping), each provider
 (with `Enter how many connections you bought` under one that has no number yet), what is playing right now, and the
-Coaxial version. It also has the gluetun version with `Check for updates` and the chosen VPN server with
-`Check servers now`, and `Switch now` when a better server is found. An open Status view loads itself again when the Coaxial version
+coaxial version. It also has the gluetun version with `Check for updates` and the chosen VPN server with
+`Check servers now`, and `Switch now` when a better server is found. An open Status view loads itself again when the coaxial version
 changes, unless settings are unsaved. When the VPN does not come up, Status says why: a `settings.json` that could
-not be read, VPN settings Coaxial refused, or a VPN client that stopped before it connected.
+not be read, VPN settings coaxial refused, or a VPN client that stopped before it connected.
 
 **Test VPN** runs a one-time test of how well your VPN carries a provider's live TV (see [Testing your VPN](#testing-your-vpn)).
 
@@ -395,9 +395,9 @@ On the first start, Settings opens on a setup panel. If a `settings.json` is the
 so, and warns that finishing setup replaces the file. **Settings** has:
 
 - **Providers.** Add them, remove them, and reorder them with the up and down arrows. A new port is tried before
-  saving: Coaxial listens on it for 8 seconds and the page tries to reach it from your browser. If that fails, the page
+  saving: coaxial listens on it for 8 seconds and the page tries to reach it from your browser. If that fails, the page
   does not save and tells you to add a `PORT_n` line for it to `.env`. Ports are tried again after a save.
-  Each provider needs `Connections you bought`: how many connections your plan allows. Coaxial never opens more than
+  Each provider needs `Connections you bought`: how many connections your plan allows. coaxial never opens more than
   this, and the page does not save a provider without it. `Live format` is MPEG-TS unless you change it (see
   [Live format: MPEG-TS or HLS](#live-format-mpeg-ts-or-hls)). Each provider also
   has `Advanced options`, closed until you open it (see below).
@@ -407,7 +407,7 @@ so, and warns that finishing setup replaces the file. **Settings** has:
   would connect to with your settings as they stand: the places you picked, the connection type, and anything else
   that narrows gluetun's list, extra VPN variables included (`SERVER_CATEGORIES`, `OWNED_ONLY`, `ISP` and so on).
   You can also type. `Refresh server list` has gluetun fetch a new list now, which needs the VPN to be running.
-- **Extra VPN variables.** Free-form names and values for any other gluetun variable, except the few Coaxial refuses
+- **Extra VPN variables.** Free-form names and values for any other gluetun variable, except the few coaxial refuses
   (see `vpn.extra` below).
 - **Player login**, the port of the web page, and the **Log detail** (see [The log](#the-log)).
 
@@ -418,7 +418,7 @@ it. A provider's saved password is kept only while its address stays the same.
 ## settings.json
 
 The page writes `settings.json` in the mounted folder (`./config` in the example). You can also edit it by hand and
-restart the container. If the file is missing at start, Coaxial writes `settings.sample.json` beside it.
+restart the container. If the file is missing at start, coaxial writes `settings.sample.json` beside it.
 
 ```json
 {
@@ -445,15 +445,15 @@ restart the container. If the file is missing at start, Coaxial writes `settings
 | --- | --- |
 | `player` | The login you type into every player. Letters, digits, `-` and `_` only. The username cannot be `live`, `movie`, `series` or `timeshift`. |
 | `providers` | One entry per provider: a name, its address (`http://name` or `https://name`, optionally `:port`, with nothing after it), the login it gave you, the port your players use for it, and `live_tv`. A name is up to 40 letters, digits, spaces, `-`, `.` or `_`, starts with a letter or digit, and is not used by another provider. The provider's username and password cannot contain `/` or a line break. Ports 53, 8000 and 9999 and the web page's port cannot be used. |
-| `connections` | How many connections you bought from this provider: a whole number from 1 to 999. Coaxial never opens more than this (see `stay_under_limit`) and never asks the provider for it. The page does not save a provider without it. A provider without it still runs, but no limit is kept and Status asks you to enter it. An older file with `connections` under `advanced` has it moved here (0 there meant no limit, and turns `stay_under_limit` off). |
+| `connections` | How many connections you bought from this provider: a whole number from 1 to 999. coaxial never opens more than this (see `stay_under_limit`) and never asks the provider for it. The page does not save a provider without it. A provider without it still runs, but no limit is kept and Status asks you to enter it. An older file with `connections` under `advanced` has it moved here (0 there meant no limit, and turns `stay_under_limit` off). |
 | `live_tv` | `ts`: your players watch live TV as MPEG-TS (recommended). `hls`: as HLS, which has had less testing. |
 | `advanced` | Options some providers need, all off but `stay_under_limit`. Left out, the defaults apply. See [Advanced options](#advanced-options-per-provider). |
 | `ui.port` | The port of the web page and of the health check. If left out, `UI_PORT` from `.env` (8195 if that is not set either). If you change it, change `UI_PORT` in `.env` to match. |
 | `ui.log_level` | How much goes into the log: `everything`, `detailed` (also when left out), `normal` or `quiet`. See [The log](#the-log). |
 | `vpn` | gluetun's settings. Every key but `extra`, `update_hours` and `gluetun_version` is a gluetun variable written in small letters: `wireguard_private_key` is `WIREGUARD_PRIVATE_KEY`, `service_provider` and `type` are `VPN_SERVICE_PROVIDER` and `VPN_TYPE`. The VPN service must be set. |
-| `vpn.update_hours` | How often, in hours, gluetun refreshes its list of your VPN service's servers by itself (its `UPDATER_PERIOD`). 0, never, if left out: gluetun downloads the list through the VPN on its own timer whatever is playing, so Coaxial leaves it off and `Refresh server list` does it when you ask. Set a number to turn it on anyway. |
+| `vpn.update_hours` | How often, in hours, gluetun refreshes its list of your VPN service's servers by itself (its `UPDATER_PERIOD`). 0, never, if left out: gluetun downloads the list through the VPN on its own timer whatever is playing, so coaxial leaves it off and `Refresh server list` does it when you ask. Set a number to turn it on anyway. |
 | `vpn.gluetun_version` | Which gluetun program runs: `latest` (also when left out) or a tag of gluetun's image such as `v3.41.3` to stay on one version. (`builtin`, from earlier versions, reads as `latest`: the image holds no copy of gluetun.) |
-| `WIREGUARD_MTU` (under `vpn.extra`) | WireGuard's packet size. Coaxial sets 1320, gluetun's long-standing default, so the tunnel never depends on a size found at start. Set a number here only if your VPN service asks for one. |
+| `WIREGUARD_MTU` (under `vpn.extra`) | WireGuard's packet size. coaxial sets 1320, gluetun's long-standing default, so the tunnel never depends on a size found at start. Set a number here only if your VPN service asks for one. |
 | `vpn.extra` | Any other gluetun variable under its own name, such as `OPENVPN_PROTOCOL`. It is applied last, so it wins over the settings above. Refused here and under `vpn`, because anyone who can reach the web page could use them: gluetun's `..._COMMAND` variables, OpenVPN options that run programs (such as `--up`) in `OPENVPN_FLAGS`, `HTTP_CONTROL_SERVER_*` settings other than `HTTP_CONTROL_SERVER_LOG`, and values on more than one line (except the OpenVPN certificate and keys). |
 
 gluetun keeps its server lists in `gluetun/servers` in the mounted folder, so they survive a restart.
@@ -473,14 +473,14 @@ under `Advanced options` on each provider in Settings, and under `advanced` in t
 | The guide or channel list fails or is slow when several TVs start | Share list and guide downloads |
 | Your account gets warned or blocked after watching movies | Limit movie download speed |
 
-- **Stay under my connection limit** (`stay_under_limit`, on by default). Coaxial does not open more streams than the
+- **Stay under my connection limit** (`stay_under_limit`, on by default). coaxial does not open more streams than the
   connections you bought (`Connections you bought` on the provider, `connections` in `settings.json`), so nobody gets
   kicked off. Turn it off only if your provider has no limit.
 - **One connection per channel** (`one_per_channel`, off). Only one stream of each channel at a time, live or catch-up.
   Rewinding a channel someone else is watching or recording waits until they finish. An older `settings.json` with
   `"catch_up_while_live": "refuse"` gets this turned on.
 - **One connection per movie or episode** (`one_per_item`, off). Only one TV plays a movie or episode at a time.
-- **My provider locks my account to one address** (`locked_to_address`, off). Coaxial does not switch VPN servers on its
+- **My provider locks my account to one address** (`locked_to_address`, off). coaxial does not switch VPN servers on its
   own, and after a switch new streams wait `address_wait_seconds` (90) so the provider can let go of the old address.
 - **Send an app name to my provider** (`send_app_name`, off). Every request to the provider names the app in `app_name`
   instead of the player's own. The page lists common player apps, each written the way that app really sends it, and `Custom...` for any other name. Plain
@@ -509,17 +509,17 @@ under `Advanced options` on each provider in Settings, and under `advanced` in t
 
 ## Choosing the VPN server
 
-gluetun picks one of the matching servers at random, near or far, busy or not. Coaxial pings every one of them
+gluetun picks one of the matching servers at random, near or far, busy or not. coaxial pings every one of them
 instead and keeps you on the closest healthy one, without cutting off anything that plays.
 
-If you name a server in the settings, Coaxial uses that one and leaves it alone. If you pick one or more cities and
-leave both server boxes empty, Coaxial chooses the server for you. It does not do this for the `custom` service.
+If you name a server in the settings, coaxial uses that one and leaves it alone. If you pick one or more cities and
+leave both server boxes empty, coaxial chooses the server for you. It does not do this for the `custom` service.
 
 - **A city is required.** With only a country or a region picked, gluetun picks a server at random, as before.
 - **Every server that fits is checked.** That means every server gluetun would connect to with your settings, by
   gluetun's own rules: the cities you picked, the connection type, and anything else that narrows its list, extra
   VPN variables included (`SERVER_CATEGORIES`, `OWNED_ONLY`, `STREAM_ONLY`, `ISP` and the rest). The same rule fills
-  the server lists on the page, so a server Coaxial picks is always one gluetun accepts. Servers that are slower by
+  the server lists on the page, so a server coaxial picks is always one gluetun accepts. Servers that are slower by
   design are left out unless asked for: secure core, Tor, free and multihop servers unless the matching `..._ONLY`
   setting is on, and servers a service marks only by category (NordVPN's Double VPN and Onion Over VPN) unless
   `SERVER_CATEGORIES` names them. A dedicated-address server is never picked unless `SERVER_CATEGORIES` asks for it,
@@ -538,18 +538,18 @@ leave both server boxes empty, Coaxial chooses the server for you. It does not d
   your video comes in by, and cost about 60 KB/s for half a minute. Servers in one city rarely change places, and a
   frequent sweep of a VPN service's servers from one address can look like scanning to it, so every 3 hours is
   enough. `Check servers now` runs a round at any time.
-- **When Coaxial moves you.** When no server is chosen yet for your settings, when the one in use has been losing
+- **When coaxial moves you.** When no server is chosen yet for your settings, when the one in use has been losing
   pings for two rounds running, or when another server has answered at least 15 ms sooner for two rounds in a
-  row. A server that is merely a few milliseconds closer is not worth a reconnect. Coaxial moves by itself only once
+  row. A server that is merely a few milliseconds closer is not worth a reconnect. coaxial moves by itself only once
   nothing has played or recorded for 5 minutes; until then, the Status view shows the better server and a
   `Switch now` button, which asks first because anything playing stops for a few seconds.
 - **Staying put is normal.** Servers in one city are usually within a few milliseconds of each other, and which one
-  answers quickest changes from round to round. Coaxial does not chase that: a server within 2 ms of the quickest,
+  answers quickest changes from round to round. coaxial does not chase that: a server within 2 ms of the quickest,
   with no more loss, counts as just as good, and the server in use is the one shown as best. As long as it is not
   losing pings and no other is 15 ms closer, it stays, across restarts too, so a good server can be kept for days.
-- **If the new server does not connect** within 45 seconds, Coaxial goes back to the one before and leaves the new
+- **If the new server does not connect** within 45 seconds, coaxial goes back to the one before and leaves the new
   one out for an hour.
-- **The firewall.** gluetun's firewall lets nothing leave outside the tunnel but the VPN's own packets. Coaxial adds
+- **The firewall.** gluetun's firewall lets nothing leave outside the tunnel but the VPN's own packets. coaxial adds
   one rule to it: outgoing pings that carry gluetun's own mark, on the container's network card. Nothing else is let
   out, and the answers come back under gluetun's own rule for answers.
 - **The choice is saved** in `gluetun/pick.json` in the mounted folder. When the container starts, it goes straight to
@@ -559,9 +559,9 @@ leave both server boxes empty, Coaxial chooses the server for you. It does not d
   a VPN client update may install (below). In [SOCKS5 mode](#socks5-mode) it is traffic: any byte through the proxy
   in the last 30 seconds.
 - **`Check servers now`** on the Status view runs a round right away. It never reconnects anything.
-- **A provider locked to one address.** Once a server is chosen, Coaxial does not move by itself; `Switch now` still
+- **A provider locked to one address.** Once a server is chosen, coaxial does not move by itself; `Switch now` still
   works.
-- If the chosen server stops connecting for 2 minutes, Coaxial drops its choice and lets gluetun pick. If gluetun's
+- If the chosen server stops connecting for 2 minutes, coaxial drops its choice and lets gluetun pick. If gluetun's
   health check fails while video still goes through the tunnel, the server is kept: the check can fail on a busy
   machine while the tunnel works, and starting the VPN again would cut what plays. Once no video has gone through for
   30 seconds, the choice is dropped as above.
@@ -570,10 +570,10 @@ leave both server boxes empty, Coaxial chooses the server for you. It does not d
 
 ## Testing your VPN
 
-A VPN can pass every speed test and still freeze live TV. Coaxial was built and tuned over a few weeks of real
+A VPN can pass every speed test and still freeze live TV. coaxial was built and tuned over a few weeks of real
 viewing in late 2026, in one household, against one IPTV provider, through gluetun with WireGuard, on four VPN
 services in turn. Every one of them looked fine on paper. They behaved very differently on a television. What
-follows is what was seen, so that a stall is not blamed on the wrong thing, and then the test Coaxial now runs to
+follows is what was seen, so that a stall is not blamed on the wrong thing, and then the test coaxial now runs to
 tell a good VPN from a bad one in three minutes.
 
 These are observations, not recommendations. Your provider, your city and the servers you land on will differ,
@@ -584,7 +584,7 @@ and a VPN service can change from one month to the next. Test your own.
 **Windscribe (the first one tried).** Every number was good: 11 ms to a Washington server, 450 to 640 Mbit/s,
 no lost pings, video pieces arriving in a quarter of a second. On the screen, channels froze or spun shortly after
 tuning, again and again, over several days. A Toronto server froze within 30 seconds of tuning. It was dropped.
-In fairness, Coaxial was young then and had a freeze of its own (several players opening one channel at once, which
+In fairness, coaxial was young then and had a freeze of its own (several players opening one channel at once, which
 a provider that keeps one session per channel answers by ending the older ones), so not every freeze of that week
 was Windscribe's. But the lesson held: a speed test, a ping and a fast first piece say nothing about whether video
 keeps coming for an hour.
@@ -594,7 +594,7 @@ see. On a long stream the connection would go completely silent: no data, no los
 any counter, for 10 to 15 seconds, then carry on as if nothing had happened. It happened roughly every minute or so,
 on any channel. Players spun. A larger player buffer did not save it. Pings and speed
 tests looked fine throughout. Because nothing failed and nothing was lost, every stall looked like something
-else: the provider pausing, the player, the proxy. Coaxial collected a fair amount of rescue code during those
+else: the provider pausing, the player, the proxy. coaxial collected a fair amount of rescue code during those
 weeks that was really fighting the VPN, and much of it was later taken out. The pattern matches gluetun's open
 issue about Proton WireGuard connections stalling (#3507). Proton also drops pings sent faster than about four a
 second, which reads as packet loss to anything that pings quickly.
@@ -606,13 +606,13 @@ stall as Proton's, far rarer. Setup notes: Mullvad refuses gluetun's `STREAM_ONL
 addresses filled in, and the private key must be pasted again when switching services (see below).
 
 **NordVPN (the one that held).** No visible stall in hours of live TV, including through a 17-second pause from
-the provider itself and through Coaxial being restarted under a playing channel (the player's buffer covered both).
+the provider itself and through coaxial being restarted under a playing channel (the player's buffer covered both).
 What made it look good is not its speed, which was no better than the others, but that its connections never went
 quiet on their own: video kept arriving ahead of real time, minute after minute. On the Test VPN page (below) it
 kept the video at least 6 seconds ahead of real time for the whole test, run after run, with 0 to 1% of pings
 lost and about 5 ms to the server. Setup notes: set `SERVER_CATEGORIES=Standard VPN servers`, because Dedicated IP and Double VPN servers need
 add-ons and gluetun skips them otherwise; like Proton, Nord drops pings sent faster than about four a second, so
-Coaxial paces its own.
+coaxial paces its own.
 
 **One thing that was not any VPN's fault.** The same provider's movie and episode servers send in bursts of 20 to
 60 MB/s with silences of 5 to 13 seconds between them, measured straight from home with no VPN and no proxy at all.
@@ -645,14 +645,14 @@ minutes. There is one button per provider. Here is exactly what happens when you
 
 **Before it starts**, the page tells you what it is about to do and asks you to confirm: it will log in to the
 provider once, use one line of your account for about three minutes, and play the channel as MPEG-TS whatever the
-provider's `Live format` is. Make sure nothing is watching or recording on that provider. Coaxial can only see what
+provider's `Live format` is. Make sure nothing is watching or recording on that provider. coaxial can only see what
 goes through it: if some device uses the provider directly, the test may cut it off or be refused.
 
-1. **It waits for anything that would spoil it.** If Coaxial is checking the VPN servers or moving to another
+1. **It waits for anything that would spoil it.** If coaxial is checking the VPN servers or moving to another
    server at that moment, the page says so ("Waiting for the server check to finish") and the test starts right
    after. It will not start while anything plays on that provider.
 2. **From then on it has the VPN to itself.** No server check, no server move and no VPN client update runs until
-   the test ends, by itself or from the page (those buttons say a test is running). For Coaxial's own timed work
+   the test ends, by itself or from the page (those buttons say a test is running). For coaxial's own timed work
    the test counts as something playing.
 3. **It fetches the provider's channel list**, through the VPN: one login and the list, the same as `Refresh
    channel names`.
@@ -708,14 +708,14 @@ every channel, every time.
 
 ## VPN client updates
 
-gluetun is published only as a container image, and its program is one file in that image. Coaxial's image holds no
-copy of it: Coaxial fetches that file itself, so a new gluetun never needs a new Coaxial image.
+gluetun is published only as a container image, and its program is one file in that image. coaxial's image holds no
+copy of it: coaxial fetches that file itself, so a new gluetun never needs a new coaxial image.
 
 - **The first start downloads it.** Until it is in, the VPN does not start and the web page says "Downloading the VPN
   program (gluetun). Hold on". It is tried again every 30 seconds until it is in. This happens even before the VPN
   settings are filled in, because the page lists the VPN services from it.
 
-- **At every start of the container**, before the VPN is started, Coaxial asks gluetun's image what the tag in
+- **At every start of the container**, before the VPN is started, coaxial asks gluetun's image what the tag in
   `vpn.gluetun_version` (`latest` unless you set another) is now: at `ghcr.io/qdm12/gluetun` first, and at
   `qmcgaw/gluetun` on Docker Hub if that fails. If it does not have that build yet, it downloads the layer that holds
   the program for this machine's processor. The VPN is not up yet, so this request does not go through it. When the
@@ -727,26 +727,26 @@ copy of it: Coaxial fetches that file itself, so a new gluetun never needs a new
   signature is checked. This is the same trust you place in
   `docker pull`: in the registry and in the publisher's account.
 - **It is kept** in `gluetun/programs` in the mounted folder: the build in use and the one before it. If the registry
-  cannot be reached, a check fails or the new program does not run, Coaxial uses the last good copy. The look-up and
+  cannot be reached, a check fails or the new program does not run, coaxial uses the last good copy. The look-up and
   download get two minutes at most. (Earlier versions kept copies in `gluetun/bin`; that folder is removed.)
-- **While it runs**, Coaxial asks the registry every 3 hours whether a newer build is out (a few KB, playing or not),
+- **While it runs**, coaxial asks the registry every 3 hours whether a newer build is out (a few KB, playing or not),
   and Status says so. It skips it while the VPN is down or servers are being tried. `Check for updates` asks at once. Neither reconnects the VPN.
 - **A newer build installs by itself, but only when nothing is playing.** Once no one has watched or recorded anything
-  for 10 minutes, Coaxial restarts the VPN with the new build.
-- **If the VPN does not connect** within 2 minutes on the new build, Coaxial goes back to the build before it and skips
+  for 10 minutes, coaxial restarts the VPN with the new build.
+- **If the VPN does not connect** within 2 minutes on the new build, coaxial goes back to the build before it and skips
   the new one (`gluetun/programs/skip.json`), also after a restart, until another is out or you click `Update now`. The
   same goes for a new build taken when the container starts: if the VPN has never connected with it and stays down for
-  2 minutes, Coaxial goes back to the build it last connected with.
+  2 minutes, coaxial goes back to the build it last connected with.
 - **`Update now`** appears when a newer build is out. It asks you first, because the VPN reconnects and anything
   playing stops. If the newer build cannot be downloaded, nothing is changed and the VPN stays connected. A newer
   build is also taken whenever the container starts again.
 - **A newer build that cannot run here is never installed.** It is checked before the VPN is stopped; if it fails, the
   VPN stays as it is and the log says so. It is not tried again by itself until a newer one is out.
-- **To stay on one version**, set `vpn.gluetun_version` to a tag such as `v3.41.3`. Coaxial then looks only at that tag.
+- **To stay on one version**, set `vpn.gluetun_version` to a tag such as `v3.41.3`. coaxial then looks only at that tag.
 
 The downloaded program runs with the VPN's privileges. Every start of the VPN logs which program runs and why, on a
 line containing `VPN program:`. Only gluetun's own program is fetched. The system tools it relies on (`openvpn`,
-`iptables`, CA certificates) are Alpine's own packages in Coaxial's image, the ones gluetun's image installs, and change
+`iptables`, CA certificates) are Alpine's own packages in coaxial's image, the ones gluetun's image installs, and change
 only when the image is rebuilt. What else gluetun's program expects is read from the description of the image it came
 from, at download, so no gluetun version is assumed:
 
@@ -763,7 +763,7 @@ from, at download, so no gluetun version is assumed:
   from a point where a decoder can begin, and from then on gets video as it arrives. On an `hls` provider, the
   provider is asked for a channel once and every player's playlist comes from that one session.
 - **Nothing is held back or changed.** Video goes to a player the moment it arrives from the provider, with the
-  provider's own timing and timestamps. Coaxial keeps no cushion and paces nothing, so a recording that stops on the
+  provider's own timing and timestamps. coaxial keeps no cushion and paces nothing, so a recording that stops on the
   minute has everything up to that minute.
 - **Mixed formats.** On an `hls` provider, a recorder or player that asks for MPEG-TS is fed from the players' one
   HLS session: each piece is handed on whole the moment it has been fetched. If the provider's pieces start numbering
@@ -771,51 +771,51 @@ from, at download, so no gluetun version is assumed:
   so recorders carry on. The other way round: on a `ts` provider, a player that asks for a live channel as HLS gets
   HLS cut from the channel's shared MPEG-TS stream, at keyframes, about 4 seconds a piece, on the same one provider
   connection.
-- **A channel the provider only has as HLS.** If a provider answers a channel asked for as MPEG-TS with HLS, Coaxial
+- **A channel the provider only has as HLS.** If a provider answers a channel asked for as MPEG-TS with HLS, coaxial
   sends the player to that channel's HLS, so the channel plays as it would straight at the provider.
-- **When a provider ends a channel.** Coaxial closes the channel for every device on it, just as the provider's own
+- **When a provider ends a channel.** coaxial closes the channel for every device on it, just as the provider's own
   connection would have ended for a player straight at it. Players reconnect by themselves, and the first one back
   opens the channel again for the others to share. A live MPEG-TS channel that sends nothing for 20 seconds counts
-  as ended. Coaxial does not reconnect in a player's place, so a recorder that does not reconnect by itself ends its
-  recording there, as it would without Coaxial.
+  as ended. coaxial does not reconnect in a player's place, so a recorder that does not reconnect by itself ends its
+  recording there, as it would without coaxial.
 - **When an HLS connection goes quiet.** A connection to a provider can stop sending without closing. An HLS
   playlist or piece of video that sends nothing for 8 seconds is asked for again at once on a new connection, and a
   piece that stopped part way is fetched on from where it stopped, so the player gets it whole. A quiet playlist
   never opens the channel again at the provider.
 - **When a live HLS session gets stuck.** A player that only reloads its playlist keeps the session it has, and
-  gets the provider's playlist as it is. When a device tunes a channel again and the session Coaxial remembers for
-  it has not moved for 15 seconds (or three of its target durations, if that is longer), Coaxial opens the channel
+  gets the provider's playlist as it is. When a device tunes a channel again and the session coaxial remembers for
+  it has not moved for 15 seconds (or three of its target durations, if that is longer), coaxial opens the channel
   again at the provider, as the player would have done straight at it. Nothing else changes a session under a
   player.
 - **24/7 channels and new episodes.** Some channels play one file after another, and the provider starts each file's
-  clock over or ends the stream between them. Coaxial passes on whatever the provider does. What a player does there
+  clock over or ends the stream between them. coaxial passes on whatever the provider does. What a player does there
   is what it does straight at the provider.
 - **Changing channel.** A channel nobody is on any more is let go before the next one is asked for, and the provider
   gets a tenth of a second to see it, so one-connection accounts can change channel. A channel in its first seconds is
   kept for 0.4 seconds after its last reader leaves, because players often hang up and ask again while tuning.
 - **Pausing, and slow devices.** A device that is alone on its channel and stops reading, such as a paused player,
-  is not cut off: Coaxial stops reading the provider until the device carries on, as happens straight at a
+  is not cut off: coaxial stops reading the provider until the device carries on, as happens straight at a
   provider. How long a provider keeps such a connection is up to the provider. With two or more devices on a
   channel, one that falls more than 16 MB behind for 15 seconds, or 64 MB at any moment, is cut off, so it cannot
   hold the others up. Up to 100 live streams are sent at once, all channels together.
 - **Radio.** A radio channel that is plain audio keeps its audio type and is sent as plain audio.
-- **Redirects stay inside the VPN.** When a provider sends a player to another server, Coaxial rewrites the address so
-  the player comes back to Coaxial for it. Addresses in playlists, logos and posters in the provider's lists, and the
-  pictures in the guide are pointed back the same way. Coaxial refuses such an address if it leads to this machine or
+- **Redirects stay inside the VPN.** When a provider sends a player to another server, coaxial rewrites the address so
+  the player comes back to coaxial for it. Addresses in playlists, logos and posters in the provider's lists, and the
+  pictures in the guide are pointed back the same way. coaxial refuses such an address if it leads to this machine or
   a home network.
-- **Your provider login stays private.** Players log in with the player login, and Coaxial puts the provider's login
+- **Your provider login stays private.** Players log in with the player login, and coaxial puts the provider's login
   in its place on the way out. On the way back, the provider's login is replaced with the player login wherever it
   appears: in playlists, redirects, error pages and the account details apps ask for. The account details also name
-  Coaxial's address as the server, so apps build their stream addresses through Coaxial.
+  coaxial's address as the server, so apps build their stream addresses through coaxial.
 - **Movies, series, catch-up and the guide** are passed on as they come, seeking included. Older apps that log in
   through `panel_api.php` work too. Certificates are not checked, as most players do not check them either.
 - **Xtream logins only.** A provider's ready-made M3U link (`get.php`) is refused: its addresses skip the VPN.
-- **What cannot be passed on.** Two things a player can do straight at a provider do not work through Coaxial,
+- **What cannot be passed on.** Two things a player can do straight at a provider do not work through coaxial,
   because the networking code it is built on refuses them: a server that answers in the old Shoutcast way
   (`ICY 200 OK`), and a channel the provider sends on to an address that is not http or https, such as
   `rtmp://`. Both are rare.
 - **If the VPN fails.** If the VPN program stops before it has connected, the web page stays up and the VPN is started
-  again after 30 seconds. If it stops after it had connected, Coaxial exits so that Docker restarts the container.
+  again after 30 seconds. If it stops after it had connected, coaxial exits so that Docker restarts the container.
 - **Kept apart.** The part that talks to your providers runs as an unprivileged user and is never given the VPN
   settings. Saving provider settings restarts only that part, so the VPN stays connected.
 - **Health check.** Docker shows the container as healthy when it is set up, the VPN is up and the provider part
@@ -830,7 +830,7 @@ from, at download, so no gluetun version is assumed:
 
 ## The log
 
-Read it with `docker logs coaxial`. Coaxial's lines have `coaxial:` in them; the others are the VPN's own. Each line is
+Read it with `docker logs coaxial`. coaxial's lines have `coaxial:` in them; the others are the VPN's own. Each line is
 the time in UTC, a level (`DBG`, `INF`, `WRN`, `ERR`), a sentence, and the facts as `key=value`:
 
 ```
@@ -852,7 +852,7 @@ without a restart:
 | Log detail | What is written |
 | --- | --- |
 | Everything | Detailed, plus one line for every video piece sent to a player and every time a live playlist moves on. A lot of lines: for finding a problem, not for every day. |
-| Detailed (the default) | Everything below, plus each answer from a provider, each stream's end (why, how long, MB, the longest pause), a line every 10 minutes per channel playing, and what Coaxial asks on its own (status page account reads, VPN server pings, the VPN program's update check, the public address look-up), marked `background:`. |
+| Detailed (the default) | Everything below, plus each answer from a provider, each stream's end (why, how long, MB, the longest pause), a line every 10 minutes per channel playing, and what coaxial asks on its own (status page account reads, VPN server pings, the VPN program's update check, the public address look-up), marked `background:`. |
 | Normal | Who watches what, channels starting and stopping, one line per request, and every problem. |
 | Quiet | Problems only. |
 
