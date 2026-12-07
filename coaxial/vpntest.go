@@ -524,21 +524,26 @@ func vtVerdict(t *vtResult) ([]vtCheck, string) {
 			"Delivery fell behind real time %d time(s), by up to %.1f s. A player with a small buffer would have frozen there.", t.Behind, t.BehindMost))
 	case t.LowestLead < 3:
 		add("Video kept ahead of real time", "warn", fmt.Sprintf(
-			"Delivery stayed ahead of real time, but by as little as %.1f s at one point. Players with a small buffer may stutter.", t.LowestLead))
+			"Video never fell behind real time, but was only %.1f s ahead at its lowest point. Players with a small buffer may stutter.", t.LowestLead))
 	default:
 		add("Video kept ahead of real time", "good", fmt.Sprintf(
-			"Delivery stayed at least %.1f s ahead of real time the whole test.", t.LowestLead))
+			"Video never fell behind real time: it was %.1f s ahead at its lowest point, and more the rest of the time.", t.LowestLead))
 	}
-	// 2. Silences: a VPN whose connections stall shows them as long stretches with nothing arriving.
+	// 2. Silences. Providers send live TV in lumps, with healthy pauses of 15 s and more; a silence matters only
+	// when it drained what the player had in hand, which the line above measures.
 	switch {
-	case t.Longest >= 15:
+	case t.LeadKnown && t.Behind == 0:
+		add("Silences", "good", fmt.Sprintf(
+			"The longest stretch with nothing arriving was %.0f s. Video stayed ahead of real time through it, so a player does not notice.", t.Longest))
+	case t.LeadKnown:
 		add("Silences", "bad", fmt.Sprintf(
-			"The longest stretch with nothing arriving was %.0f s (%d of 10 s or more). Connections that go quiet that long freeze players.", t.Longest, t.Silences10))
-	case t.Longest >= 8:
-		add("Silences", "warn", fmt.Sprintf(
-			"The longest stretch with nothing arriving was %.0f s. Providers often send in lumps a few seconds apart; this is on the long side.", t.Longest))
+			"The longest stretch with nothing arriving was %.0f s (%d of 10 s or more), long enough to drain the video in hand.", t.Longest, t.Silences10))
+	case t.Longest >= 30:
+		add("Silences", "bad", fmt.Sprintf("The longest stretch with nothing arriving was %.0f s. Connections that go quiet that long freeze players.", t.Longest))
+	case t.Longest >= 20:
+		add("Silences", "warn", fmt.Sprintf("The longest stretch with nothing arriving was %.0f s, on the long side.", t.Longest))
 	default:
-		add("Silences", "good", fmt.Sprintf("The longest stretch with nothing arriving was %.1f s.", t.Longest))
+		add("Silences", "good", fmt.Sprintf("The longest stretch with nothing arriving was %.0f s.", t.Longest))
 	}
 	// 3. Headroom: how much faster than the channel's own rate the VPN delivered at its best.
 	if t.MediaMbps > 0 {

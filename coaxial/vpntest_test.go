@@ -71,6 +71,13 @@ func TestVPNTestMeter(t *testing.T) {
 	if verdict == "poor" || checks[0].Level != "good" {
 		t.Errorf("a steady channel: verdict %q, checks %v", verdict, checks)
 	}
+	// A 14 s silence the video stayed ahead through (a real run: 6.6 s ahead at the lowest) is a good result,
+	// not a weak spot.
+	real := vtResult{LeadKnown: true, LowestLead: 6.6, Longest: 14, Silences10: 1, MediaMbps: 0.8, AvgMbps: 1.1, PeakMbps: 13,
+		FirstVideo: 0.2, Ping: &vtPing{Server: "s", Sent: 100, Median: 6, Jitter: 2.5}}
+	if checks, verdict = vtVerdict(&real); verdict != "good" || checks[1].Level != "good" {
+		t.Errorf("a 14 s silence the video stayed 6.6 s ahead through: verdict %q, silences %v; want good", verdict, checks[1])
+	}
 }
 
 // The whole test against a stand-in provider: it fetches the live list, picks the channel on it, reads it
