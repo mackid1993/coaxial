@@ -268,8 +268,9 @@ jobs:
           ASC_ISSUER: ${{ secrets.ASC_ISSUER_ID }}
         working-directory: ${{ runner.temp }}/out
         run: |
-          HAVE_ID=$([ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ] && echo 1)
-          HAVE_KEY=$([ -n "$ASC_KEY" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER" ] && echo 1)
+          # (each "|| true": the step runs under bash -e, where a test that fails inside $(...) would end it silently)
+          HAVE_ID=$([ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ] && echo 1 || true)
+          HAVE_KEY=$([ -n "$ASC_KEY" ] && [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER" ] && echo 1 || true)
           if [ -z "$CERT" ] || { [ -z "$HAVE_ID" ] && [ -z "$HAVE_KEY" ]; }; then
             echo "::warning::No signing secrets: the macOS program is built unsigned and not notarized."
             echo "The macOS program in this release is not signed or notarized." > unsigned.txt
