@@ -1,0 +1,8 @@
+{
+  "mode": "iptv",
+  "ui_port": 8195,
+  "provider_ports": [
+    8095,
+    8096
+  ]
+}

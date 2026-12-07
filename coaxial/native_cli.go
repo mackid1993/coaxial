@@ -1,0 +1,454 @@
+//go:build native
+
+// The command line of a native build. Plain words, no dashes:
+//
+//	coaxial setup      asks how Coaxial is used and on which ports, writes coaxial.json, offers to install the service
+//	coaxial run        runs Coaxial here, in this terminal (what the service runs)
+//	coaxial install    installs the service (starts at boot) and puts coaxial on the PATH
+//	coaxial uninstall  removes the service and the PATH link (settings are kept)
+//	coaxial start | stop | restart | status | logs
+//	coaxial update     installs the newest release; coaxial update check only looks
+//	coaxial url        the web page's address
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// startup: coaxial.json, next to the program: what Docker's .env holds for the image.
+type startup struct {
+	Mode          string `json:"mode"` // iptv or socks5
+	UIPort        int    `json:"ui_port"`
+	SocksPort     int    `json:"socks_port,omitempty"`
+	ProviderPorts []int  `json:"provider_ports,omitempty"` // (setup's suggestion for the providers' ports: they are set in the page)
+}
+
+const (
+	defSocks    = 1080
+	defProvider = 8095
+)
+
+func startupFile() string { return filepath.Join(home(), "coaxial.json") }
+
+func loadStartup() (*startup, error) {
+	data, err := os.ReadFile(startupFile())
+	if err != nil {
+		return nil, err
+	}
+	st := &startup{}
+	if err := json.Unmarshal(data, st); err != nil {
+		return nil, fmt.Errorf("%s could not be read: %v", startupFile(), err)
+	}
+	if st.UIPort == 0 {
+		st.UIPort = defaultUIPort
+	}
+	return st, nil
+}
+
+func helpText() string {
+	return `Coaxial ` + version + ` — IPTV providers through a VPN (native build, experimental)
+
+  coaxial setup          set up: IPTV proxy or SOCKS5, and the ports (run it again to change them)
+  coaxial run            run Coaxial in this terminal
+  coaxial install        start Coaxial at boot (as a service) and put coaxial on the PATH
+  coaxial uninstall      remove the service and the PATH link (your settings stay)
+  coaxial start          start the service
+  coaxial stop           stop the service
+  coaxial restart        restart the service
+  coaxial status         is it running, and where is the page
+  coaxial logs           follow the log
+  coaxial update         install the newest Coaxial
+  coaxial update check   only look for a newer Coaxial
+  coaxial url            the web page's address
+  coaxial version        this version
+  coaxial help           this list
+
+Everything is kept in ` + home() + `:
+  coaxial.json (from setup), config/ (settings.json, VPN server lists)` + logNote() + `
+`
+}
+
+func runCLI(cmd string, args []string) int {
+	switch cmd {
+	case "", "help", "-h", "--help":
+		fmt.Print(helpText())
+		return 0
+	case "run":
+		return runNative()
+	case "setup":
+		return setup(os.Stdin)
+	case "install":
+		return serviceInstall()
+	case "uninstall":
+		return serviceUninstall()
+	case "start", "stop", "restart":
+		return serviceCtl(cmd)
+	case "status":
+		return status()
+	case "logs":
+		return followLogs()
+	case "update":
+		if len(args) > 0 && args[0] == "check" {
+			return updateCheck()
+		}
+		return updateNow()
+	case "url":
+		fmt.Println(pageURL())
+		return 0
+	}
+	fmt.Fprintf(os.Stderr, "coaxial: unknown command %q\n\n", cmd)
+	fmt.Fprint(os.Stderr, helpText())
+	return 2
+}
+
+func streamRun(name string, args ...string) error {
+	c := exec.Command(name, args...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	return c.Run()
+}
+
+const pathLink = "/usr/local/bin/coaxial"
+
+// offerAddToPath: a link in /usr/local/bin so coaxial works as a bare command (as corten-matrix does: no shell
+// files edited; sudo only if the folder is not writable).
+func offerAddToPath(self string) {
+	if self == pathLink {
+		return
+	}
+	if p, err := exec.LookPath("coaxial"); err == nil && p != "" {
+		if real, err := filepath.EvalSymlinks(p); err == nil && real == self {
+			return // already on PATH
+		}
+	}
+	if !stdinAsk.yes(fmt.Sprintf("  Add 'coaxial' to your PATH (link %s)?", pathLink), true) {
+		return
+	}
+	os.Remove(pathLink)
+	if os.Symlink(self, pathLink) == nil {
+		fmt.Println("  coaxial is on your PATH")
+		return
+	}
+	c := exec.Command("sudo", "ln", "-sf", self, pathLink)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if c.Run() == nil {
+		fmt.Println("  coaxial is on your PATH")
+		return
+	}
+	fmt.Printf("  run by hand: sudo ln -sf %s %s\n", self, pathLink)
+}
+
+// removeFromPath: the link install made, if it is ours (points at this program).
+func removeFromPath() {
+	if target, err := os.Readlink(pathLink); err != nil || target != realExe() {
+		return
+	}
+	if os.Remove(pathLink) != nil {
+		_ = exec.Command("sudo", "rm", "-f", pathLink).Run()
+	}
+}
+
+// runNative: `coaxial run`: the launcher, with the settings coaxial.json gives (as the image's .env does).
+func runNative() int {
+	st, err := loadStartup()
+	if err != nil {
+		if os.IsNotExist(err) {
+			fmt.Fprintln(os.Stderr, "coaxial: not set up yet. Run: coaxial setup")
+		} else {
+			fmt.Fprintln(os.Stderr, "coaxial:", err)
+		}
+		return 1
+	}
+	cfg := filepath.Join(home(), "config")
+	os.MkdirAll(cfg, 0o700)
+	os.Setenv("COAXIAL_CONFIG", cfg)
+	os.Setenv("COAXIAL_UI_PORT", strconv.Itoa(st.UIPort))
+	suggestedPorts = st.ProviderPorts
+	if st.Mode == "socks5" {
+		os.Setenv("COAXIAL_MODE", "socks5")
+		os.Setenv("COAXIAL_SOCKS_PORT", strconv.Itoa(or0(st.SocksPort, defSocks)))
+	} else {
+		os.Setenv("COAXIAL_MODE", "iptv")
+	}
+	setRunDir(runDirFor(cfg))
+	os.MkdirAll(runDir, 0o700)
+	if os.Getuid() == 0 { // (the proxy part runs as nobody then, and talks over these sockets)
+		os.Chown(runDir, 65534, 65534)
+	}
+	logToFile()
+	code := runLauncher()
+	logFlush()
+	return code
+}
+
+func or0(n, d int) int {
+	if n == 0 {
+		return d
+	}
+	return n
+}
+
+// ---- setup ------------------------------------------------------------------------------------------------
+
+type asker struct {
+	in  *bufio.Reader
+	out *os.File
+}
+
+// stdinAsk: every question asks through this one reader (two readers on one input each take part of it).
+var stdinAsk = &asker{in: bufio.NewReader(os.Stdin), out: os.Stdout}
+
+func (a *asker) line(q, def string) string {
+	if def != "" {
+		fmt.Fprintf(a.out, "%s [%s]: ", q, def)
+	} else {
+		fmt.Fprintf(a.out, "%s: ", q)
+	}
+	s, err := a.in.ReadString('\n')
+	if s = strings.TrimSpace(s); s == "" && (err == nil || def != "") {
+		return def
+	}
+	if err != nil && s == "" {
+		fmt.Fprintln(a.out)
+		os.Exit(1) // (input ended: nothing written)
+	}
+	return s
+}
+
+func (a *asker) yes(q string, def bool) bool {
+	d := "Y/n"
+	if !def {
+		d = "y/N"
+	}
+	for {
+		switch strings.ToLower(a.line(q+" ("+d+")", "")) {
+		case "":
+			return def
+		case "y", "yes":
+			return true
+		case "n", "no":
+			return false
+		}
+	}
+}
+
+// port: a port number, suggested def, not one already taken (used: by an earlier answer).
+func (a *asker) port(q string, def int, used map[int]bool) int {
+	for {
+		s := a.line(q, strconv.Itoa(def))
+		n, err := strconv.Atoi(s)
+		switch {
+		case err != nil || n < 1 || n > 65535:
+			fmt.Fprintln(a.out, "  A port is a number from 1 to 65535.")
+		case used[n]:
+			fmt.Fprintf(a.out, "  Port %d is already used above.\n", n)
+		case ownPorts[n]:
+			fmt.Fprintf(a.out, "  Port %d is kept for the VPN's own use. Pick another.\n", n)
+		default:
+			if ln, err := net.Listen("tcp", ":"+strconv.Itoa(n)); err != nil {
+				if !a.yes(fmt.Sprintf("  Port %d is in use on this machine right now (by Coaxial, if it is running). Use it anyway?", n), false) {
+					continue
+				}
+			} else {
+				ln.Close()
+			}
+			used[n] = true
+			return n
+		}
+	}
+}
+
+func setup(stdin *os.File) int {
+	a := stdinAsk
+	old, _ := loadStartup()
+	if old == nil {
+		old = &startup{Mode: "iptv", UIPort: defaultUIPort}
+	}
+	fmt.Printf("Coaxial %s setup (native build, experimental)\n\n", version)
+	fmt.Println("How will you use Coaxial?")
+	fmt.Println("  1. IPTV proxy: your players log in to Coaxial, and Coaxial reaches your IPTV providers through the VPN")
+	fmt.Println("  2. SOCKS5 proxy: apps that take a SOCKS5 proxy send their traffic through the VPN")
+	def := "1"
+	if old.Mode == "socks5" {
+		def = "2"
+	}
+	var choice string
+	for choice != "1" && choice != "2" {
+		choice = a.line("Choose 1 or 2", def)
+	}
+	st := &startup{Mode: "iptv"}
+	used := map[int]bool{}
+	if choice == "2" {
+		st.Mode = "socks5"
+		st.SocksPort = a.port("SOCKS5 port", or0(old.SocksPort, defSocks), used)
+	} else {
+		n := 0
+		for n < 1 || n > 20 {
+			n, _ = strconv.Atoi(a.line("How many IPTV providers", strconv.Itoa(max(1, len(old.ProviderPorts)))))
+			if n < 1 || n > 20 {
+				fmt.Println("  From 1 to 20.")
+			}
+		}
+		for i := 0; i < n; i++ {
+			sug := defProvider + i
+			if i < len(old.ProviderPorts) {
+				sug = old.ProviderPorts[i]
+			}
+			for used[sug] {
+				sug++
+			}
+			st.ProviderPorts = append(st.ProviderPorts, a.port(fmt.Sprintf("Port for provider %d", i+1), sug, used))
+		}
+	}
+	sug := or0(old.UIPort, defaultUIPort)
+	for used[sug] {
+		sug++
+	}
+	st.UIPort = a.port("Port for the web page", sug, used)
+	if err := writeWhole(startupFile(), st); err != nil {
+		fmt.Fprintln(os.Stderr, "coaxial: could not write", startupFile()+":", err)
+		return 1
+	}
+	if err := seedSettings(st); err != nil {
+		fmt.Fprintln(os.Stderr, "coaxial:", err)
+		return 1
+	}
+	fmt.Printf("\nSaved %s.\n", startupFile())
+	pingCheck(os.Stdout)
+	if a.yes("\nStart Coaxial now, and automatically from now on (installs a service)?", true) {
+		return serviceInstall()
+	}
+	fmt.Printf("\nStart it with: %s run    (or later: coaxial install)\nThen open %s\n", realExe(), pageURL())
+	return 0
+}
+
+// seedSettings: the ports setup asked for, in a settings.json that is already there: its page port, and its
+// providers' ports in order. A new install has no settings.json yet: the page port comes from coaxial.json, and the
+// providers' ports are offered when providers are added on the page.
+func seedSettings(st *startup) error {
+	file := filepath.Join(home(), "config", "settings.json")
+	s, err := loadSettings(file)
+	if os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("%s could not be read (%v); fix it or remove it, then run setup again", file, err)
+	}
+	s.UI.Port = port(strconv.Itoa(st.UIPort))
+	if st.Mode != "socks5" {
+		for i, n := range st.ProviderPorts {
+			if i < len(s.Providers) {
+				s.Providers[i].Port = port(strconv.Itoa(n))
+			}
+		}
+	}
+	return s.save(file)
+}
+
+// pingCheck: the server picker pings without administrator rights. Linux allows that only to the groups in
+// net.ipv4.ping_group_range; this says how to allow it when this user's group is not in it.
+func pingCheck(out *os.File) {
+	data, err := os.ReadFile("/proc/sys/net/ipv4/ping_group_range")
+	if err != nil {
+		return // (macOS: always allowed)
+	}
+	f := strings.Fields(string(data))
+	if len(f) != 2 {
+		return
+	}
+	lo, _ := strconv.Atoi(f[0])
+	hi, _ := strconv.Atoi(f[1])
+	if gid := os.Getgid(); gid >= lo && gid <= hi {
+		return
+	}
+	fmt.Fprintln(out, "\nNote: this system does not let Coaxial ping the VPN servers to find the closest one. To allow it:")
+	fmt.Fprintln(out, `  echo 'net.ipv4.ping_group_range = 0 2147483647' | sudo tee /etc/sysctl.d/60-coaxial-ping.conf`)
+	fmt.Fprintln(out, "  sudo sysctl --system")
+	fmt.Fprintln(out, "Without it Coaxial still works; it just lets the VPN pick a server in your city at random.")
+}
+
+// pageURL: the web page's address on this machine's network address.
+func pageURL() string {
+	n := defaultUIPort
+	if st, err := loadStartup(); err == nil {
+		n = st.UIPort
+	}
+	if s, err := loadSettings(filepath.Join(home(), "config", "settings.json")); err == nil {
+		if p, ok := s.UI.Port.number(); ok {
+			n = p
+		}
+	}
+	host := "localhost"
+	if c, err := net.Dial("udp4", "192.0.2.1:9"); err == nil { // (no packet is sent: it only picks the way out)
+		host = c.LocalAddr().(*net.UDPAddr).IP.String()
+		c.Close()
+	}
+	return "http://" + host + ":" + strconv.Itoa(n)
+}
+
+func status() int {
+	running := serviceStatus()
+	fmt.Printf("Coaxial %s\n", version)
+	fmt.Println(running)
+	if _, err := loadStartup(); err != nil {
+		fmt.Println("Not set up yet: run coaxial setup")
+		return 0
+	}
+	fmt.Println("Web page:", pageURL())
+	return 0
+}
+
+func updateCheck() int {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rel, err := latestRelease(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "coaxial:", plain(err))
+		return 1
+	}
+	if newer(rel.Tag, version) {
+		fmt.Printf("Coaxial %s is out (this is %s). Install it with: coaxial update\n", rel.Tag, version)
+	} else {
+		fmt.Printf("This is the newest Coaxial (%s).\n", version)
+	}
+	return 0
+}
+
+func updateNow() int {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	rel, err := latestRelease(ctx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "coaxial:", plain(err))
+		return 1
+	}
+	if !newer(rel.Tag, version) {
+		fmt.Printf("This is the newest Coaxial (%s).\n", version)
+		return 0
+	}
+	file := realExe()
+	fmt.Printf("Installing Coaxial %s (this is %s)...\n", rel.Tag, version)
+	if err := install(ctx, rel, file); err != nil {
+		if os.IsPermission(errors.Unwrap(err)) || strings.Contains(err.Error(), "permission denied") {
+			fmt.Fprintln(os.Stderr, "coaxial: the program's folder is not writable by you; run: sudo coaxial update")
+			return 1
+		}
+		fmt.Fprintln(os.Stderr, "coaxial:", plain(err))
+		return 1
+	}
+	fmt.Printf("Coaxial %s is installed.\n", rel.Tag)
+	if serviceInstalled() {
+		fmt.Println("Restarting the service...")
+		return serviceCtl("restart")
+	}
+	return 0
+}

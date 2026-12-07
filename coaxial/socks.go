@@ -268,7 +268,7 @@ func socksServe(c net.Conn) {
 			socks5.WithDial(func(ctx context.Context, network, addr string) (net.Conn, error) {
 				ctx, cancel := context.WithTimeout(ctx, socksDialWait)
 				defer cancel()
-				up, err := socksDialer.DialContext(ctx, network, addr)
+				up, err := socksDial(ctx, network, addr)
 				if err != nil {
 					lg.Debug().Str("device", who).Str("to", addr).Msgf("SOCKS5: %s could not be connected to %s: %s", who, addr, plain(err))
 					return nil, err

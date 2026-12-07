@@ -992,7 +992,7 @@ func (l *launcher) restartIf(why string, onlyNewer bool, mayStop func() bool) bo
 	l.mu.Lock()
 	s := l.set
 	l.mu.Unlock()
-	if s != nil {
+	if s != nil && !nativeVPN { // (built in: nothing to fetch, the start takes the same program)
 		tag, _ := s.gluetunVersion()
 		l.work.Lock() // (not while a start is choosing one)
 		got, found := l.askRegistries(tag, func(p program) bool { return runsHere(p) == nil })
@@ -1037,6 +1037,9 @@ func keepNote(file string, data []byte, had bool) {
 // it now, while the VPN still runs, for the reason given at restartForProgram; the start then takes the answer
 // from the cache. Without it, a gluetun_version changed in the settings was never fetched. (l.work held)
 func (l *launcher) askBeforeStop(tag string) {
+	if nativeVPN { // (the VPN is built in: there is no program to fetch)
+		return
+	}
 	l.mu.Lock()
 	up, last, lastTag, lastOK := l.vpnUp, l.progAsked, l.progTag, l.progOK
 	l.mu.Unlock()
@@ -1137,6 +1140,9 @@ func newest(tag string) (digest, from string, err error) {
 
 // checkProgram looks for a newer VPN program and remembers the answer for the status page.
 func (l *launcher) checkProgram(who string) map[string]any {
+	if nativeCheck != nil { // (a native build: a newer Coaxial, from its releases)
+		return nativeCheck(l, who)
+	}
 	l.mu.Lock()
 	s := l.set
 	l.mu.Unlock()
@@ -1199,7 +1205,7 @@ func (l *launcher) watchProgram() {
 			continue
 		}
 		l.mu.Lock()
-		pending := l.updDigest != "" && l.updDigest != l.prog.Digest && l.updDigest != l.updFailed
+		pending := !nativeVPN && l.updDigest != "" && l.updDigest != l.prog.Digest && l.updDigest != l.updFailed // (a native build is updated only when asked)
 		want, named := l.updDigest, l.pick.Env != "" || l.pickTry != ""
 		l.mu.Unlock()
 		if !up {
@@ -1323,6 +1329,10 @@ func (l *launcher) apiProgramUpdate(w http.ResponseWriter, r *http.Request) {
 	l.mu.Unlock()
 	if testing {
 		writeJSON(w, 200, map[string]any{"ok": false, "message": "A VPN test is running. Update when it has finished."})
+		return
+	}
+	if nativeUpdate != nil { // (a native build: Coaxial itself is updated and started again)
+		nativeUpdate(l, w)
 		return
 	}
 	say("VPN program: an update was asked for from the web interface; starting the VPN again")

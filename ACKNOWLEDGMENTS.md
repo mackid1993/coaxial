@@ -57,6 +57,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+The native builds for macOS and Linux (`go build -tags native`, experimental) do not run gluetun. They carry and
+refresh gluetun's server lists, published as [gluetun-servers](https://github.com/qdm12/gluetun-servers) under the same
+MIT license (Copyright (c) 2026 Quentin McGaw), and follow gluetun's own WireGuard defaults for each VPN service (its
+ports and interface addresses, from `internal/provider/*/connection.go` and `internal/configuration/settings/wireguard.go`).
+
+## WireGuard and gVisor (native builds only)
+
+The native builds make their WireGuard connection inside the program with [wireguard-go](https://git.zx2c4.com/wireguard-go)
+(`golang.zx2c4.com/wireguard`, MIT, Copyright (C) 2017-2025 WireGuard LLC), on the network stack of
+[gVisor](https://github.com/google/gvisor) (`gvisor.dev/gvisor`, Apache-2.0, Copyright The gVisor Authors), both unchanged
+as Go modules pinned in `coaxial/go.mod`. They bring `golang.org/x/crypto` and `golang.org/x/time` from the Go project
+(BSD-3-Clause) and `github.com/google/btree` (Apache-2.0). None of these is in the Docker image: the files that use them
+are built only with the `native` tag. Their licenses come with each module; Apache-2.0's text is at
+https://www.apache.org/licenses/LICENSE-2.0.
+
 ## go-socks5
 
 In SOCKS5 mode, the SOCKS5 proxy is [go-socks5](https://github.com/things-go/go-socks5), unchanged, as a Go module

@@ -160,7 +160,7 @@ func leadsHome(ctx context.Context, host string) (bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, connectWait)
 	defer cancel()
-	found, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	found, err := lookupIPAddr(ctx, host)
 	for _, f := range found {
 		if isPrivate(f.IP.String()) {
 			return true, nil
@@ -180,7 +180,7 @@ var dialer = &net.Dialer{Timeout: connectWait, ControlContext: func(ctx context.
 }}
 
 func newTransport(verify, keep bool) *http.Transport {
-	return &http.Transport{DialContext: dialer.DialContext, TLSClientConfig: &tls.Config{InsecureSkipVerify: !verify},
+	return &http.Transport{DialContext: dialProvider, TLSClientConfig: &tls.Config{InsecureSkipVerify: !verify},
 		TLSHandshakeTimeout: connectWait, DisableKeepAlives: !keep, DisableCompression: true,
 		MaxIdleConns: 256, MaxIdleConnsPerHost: 32, IdleConnTimeout: keepIdle,
 		TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{}}
