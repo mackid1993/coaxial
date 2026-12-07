@@ -21,9 +21,7 @@ func plistPath() string {
 	return filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", label+".plist")
 }
 
-func logPath() string { return filepath.Join(home(), "coaxial.log") }
-
-func logNote() string { return ", coaxial.log (the service's log; or: coaxial logs)" }
+func logNote() string { return ", coaxial.log (the log, 30 MB at most; or: coaxial logs)" }
 
 func gui() string { return "gui/" + strconv.Itoa(os.Getuid()) }
 
@@ -38,9 +36,6 @@ func watchParent() {
 		}
 	}()
 }
-
-// logToFile: launchd writes the program's output into coaxial.log (StandardOutPath); nothing to do here.
-func logToFile() {}
 
 // runDirFor: the private sockets' folder (inside the settings folder, which is the user's own).
 func runDirFor(cfg string) string { return filepath.Join(cfg, "run") }
@@ -65,7 +60,7 @@ func plistBody(self string) string {
   <key>StandardOutPath</key><string>%s</string>
   <key>StandardErrorPath</key><string>%s</string>
 </dict></plist>
-`, label, xmlEsc(self), xmlEsc(dir), xmlEsc(logPath()), xmlEsc(logPath()))
+`, label, xmlEsc(self), xmlEsc(dir), xmlEsc(logPath()), xmlEsc(filepath.Join(home(), "coaxial.err.log")))
 }
 
 // serviceInstall: the LaunchAgent written and loaded, as corten-matrix's install-service does.

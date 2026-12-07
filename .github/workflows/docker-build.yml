@@ -304,24 +304,61 @@ jobs:
     if: ${{ always() && needs.merge.result == 'success' && needs.native-linux.result == 'success' && needs.native-macos.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository (whole history, for the list of changes)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           pattern: native-*
           merge-multiple: true
 
+      # The release notes are made here, never written by hand: every commit since the last release, the three
+      # downloads, and where to pull the same version's image.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.prepare.outputs.version }}
-        working-directory: dist
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
+          cd dist
           ls coaxial-linux-amd64.zip coaxial-linux-arm64.zip coaxial-macos-universal.zip
           sha256sum coaxial-*.zip > SHA256SUMS
           cat SHA256SUMS
-          NOTE="Coaxial $VERSION without Docker, for macOS (Apple silicon and Intel) and Linux (amd64, arm64). Experimental: the Docker image is the recommended way to run Coaxial. WireGuard only. Unzip, then run: ./coaxial setup"
-          [ -f unsigned.txt ] && NOTE="$NOTE
-
-          $(cat unsigned.txt)"
+          cd ..
+          git fetch -q --tags
+          PREV=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || true)
+          if [ -n "$PREV" ] && git rev-parse -q --verify "refs/tags/$PREV" >/dev/null; then
+            RANGE="$PREV..$GITHUB_SHA"; SINCE="since $PREV"
+          else
+            RANGE="-n 30 $GITHUB_SHA"; SINCE="(the last 30: this is the first release)"
+          fi
+          SERVER="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          {
+            echo "## Changes $SINCE"
+            echo
+            git log --no-merges --format="- %s ([%h]($SERVER/commit/%H))" $RANGE | grep -v '\[skip ci\]' || echo "- (none)"
+            echo
+            echo "## Downloads"
+            echo
+            echo "Without Docker (experimental, WireGuard only). Unzip, then run \`./coaxial setup\`."
+            echo
+            echo "- **macOS** (Apple silicon and Intel): \`coaxial-macos-universal.zip\`"
+            echo "- **Linux amd64**: \`coaxial-linux-amd64.zip\`"
+            echo "- **Linux arm64**: \`coaxial-linux-arm64.zip\`"
+            echo "- Checksums: \`SHA256SUMS\`"
+            [ -f dist/unsigned.txt ] && { echo; echo "Note: $(cat dist/unsigned.txt)"; }
+            echo
+            echo "## Docker (recommended)"
+            echo
+            echo '```'
+            echo "docker pull $IMAGE:$VERSION"
+            echo '```'
+            [ "$TAG" != "$VERSION" ] && echo "This version is also \`$IMAGE:$TAG\`."
+          } > notes.md
+          cat notes.md
           gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Coaxial $VERSION" --notes "$NOTE" coaxial-*.zip SHA256SUMS
+            --title "Coaxial $VERSION" --notes-file notes.md dist/coaxial-*.zip dist/SHA256SUMS

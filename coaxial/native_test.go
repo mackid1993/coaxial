@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -269,5 +270,34 @@ func TestNativeRunDirShortEnoughForASocket(t *testing.T) {
 	setRunDir("/short/run")
 	if insideSocket != "/short/run/proxy.sock" {
 		t.Fatalf("%s", insideSocket)
+	}
+}
+
+func TestNativeLogRotates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "coaxial.log")
+	r, err := openRotator(path, 1000, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := []byte(strings.Repeat("x", 99) + "\n")
+	for i := 0; i < 100; i++ { // 10 KB through a 1 KB limit
+		r.Write(line)
+	}
+	total := int64(0)
+	for _, f := range []string{path, path + ".1", path + ".2"} {
+		fi, err := os.Stat(f)
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		if fi.Size() > 1000 {
+			t.Fatalf("%s is %d bytes, past the 1000 limit", f, fi.Size())
+		}
+		total += fi.Size()
+	}
+	if _, err := os.Stat(path + ".3"); err == nil {
+		t.Fatal("more than 3 files kept")
+	}
+	if total > 3000 || total < 2000 {
+		t.Fatalf("kept %d bytes in all", total)
 	}
 }
