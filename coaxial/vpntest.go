@@ -37,7 +37,8 @@ var (
 )
 
 const (
-	vtTries    = 3    // channels tried before giving up (a channel can be off the air)
+	vtTries    = 5    // channels tried before giving up (an event channel with nothing on, a channel off the air)
+	vtAnswer   = 8.0  // seconds a channel gets to answer: one with nothing on (an event channel between events) is passed over fast
 	vtFirstFor = 15.0 // seconds a channel gets to send its first video
 	vtPings    = 100  // pings to the VPN server in use
 )
@@ -203,7 +204,7 @@ func vtStream(f *front, t *vtResult, id string) string {
 	defer cancel()
 	url := f.base + "/live/" + f.user + "/" + f.pass + "/" + id + ".ts"
 	began := time.Now()
-	r, err := fetch(ctx, url, f.agent(agentOf("")), opts{wait: headerWait,
+	r, err := fetch(ctx, url, f.agent(agentOf("")), opts{wait: vtAnswer,
 		ask: &askLog{kind: "VPN test stream", id: id, provider: f.name, background: true}})
 	if err != nil {
 		return "no answer"
