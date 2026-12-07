@@ -213,6 +213,9 @@ func vtStream(f *front, t *vtResult, id string) string {
 	if r.StatusCode != 200 && r.StatusCode != 206 {
 		return "answered " + strconv.Itoa(r.StatusCode)
 	}
+	// Once it has answered, the channel gets what a player gives it between lumps (vtAnswer was for the answer
+	// only: kept as the wait for data, it cut a channel off after a normal 8 s gap and called that its end).
+	setWait(r, 31)
 	vtStreaming.Store(true)
 	defer vtStreaming.Store(false)
 	// Something of this provider starts playing: the line is given up within a second, read or no read.
@@ -582,7 +585,7 @@ func vtVerdict(t *vtResult) ([]vtCheck, string) {
 		switch {
 		case p.Loss >= 5 || p.Jitter > 30:
 			level = "bad"
-		case p.Loss >= 1 || p.Jitter > 10:
+		case p.Loss >= 2 || p.Jitter > 10: // (one ping in a hundred is noise)
 			level = "warn"
 		}
 		add("VPN server", level, fmt.Sprintf("%s: %.0f%% of %d pings lost, %.0f ms answer time, %.1f ms jitter.",
