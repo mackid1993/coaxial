@@ -170,6 +170,16 @@ func offerAddToPath(self string) {
 	fmt.Fprintf(stdout, "  run by hand: sudo ln -sf %s %s\n", self, pathLink)
 }
 
+// removeFromPath: the link install made, if it is ours (points at this program).
+func removeFromPath() {
+	if target, err := os.Readlink(pathLink); err != nil || target != realExe() {
+		return
+	}
+	if os.Remove(pathLink) != nil {
+		_ = exec.Command("sudo", "rm", "-f", pathLink).Run()
+	}
+}
+
 // runNative: `coaxial run`: the launcher, with the settings coaxial.json gives (as the image's .env does).
 func runNative() int {
 	st, err := loadStartup()

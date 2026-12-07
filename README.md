@@ -298,7 +298,7 @@ The folder after setup:
 | `coaxial setup` | Asks IPTV proxy or SOCKS5, and the ports, and writes `coaxial.json`. Offers to install the service. Run it again to change your answers. |
 | `coaxial run` | Runs coaxial in this terminal until you press Ctrl-C. Use it to try coaxial before installing the service. |
 | `coaxial install` | Installs the service and starts it. macOS: a LaunchAgent, which starts when you log in. Linux: a systemd service, which starts at boot (a user service, or a system service in an LXC container or as root). Offers to link `coaxial` into `/usr/local/bin` so it works from any folder. |
-| `coaxial uninstall` | Stops and removes the service. Your folder, your settings and the `coaxial` command stay, so `coaxial install` brings the service back. |
+| `coaxial uninstall` | Stops and removes the service and the `/usr/local/bin` link. Your folder and settings stay. |
 | `coaxial start` | Starts the service. |
 | `coaxial stop` | Stops the service. |
 | `coaxial restart` | Restarts the service (after `coaxial setup`, for example). |
