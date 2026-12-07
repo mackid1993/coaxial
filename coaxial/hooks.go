@@ -28,7 +28,9 @@ func dialProvider(ctx context.Context, network, addr string) (net.Conn, error) {
 
 // lookupIPAddr: how a server name is looked up before a redirect is followed (leadsHome). In the container: the
 // system's own lookup, which gluetun sends through the tunnel.
-var lookupIPAddr = net.DefaultResolver.LookupIPAddr
+var lookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host) // (read at each call: a test puts its own resolver in place)
+}
 
 // socksDial: how the SOCKS5 part connects to a destination.
 var socksDial = socksDialer.DialContext

@@ -26,10 +26,7 @@ const managedUnitMarker = "# Managed by coaxial install. Do not hand-edit; this 
 // watchParent: the parts end with the launcher through their parent-death signal (partAttr); nothing to watch.
 func watchParent() {}
 
-// logToFile: under systemd the log goes to the journal as it is.
-func logToFile() {}
-
-func logNote() string { return "\n  The service's log: coaxial logs (the journal)" }
+func logNote() string { return ", coaxial.log (the log, 30 MB at most; or: coaxial logs)" }
 
 // runDirFor: the private sockets' folder. As root (a system unit in an LXC), the proxy part runs as nobody and
 // cannot enter the settings folder (0700, root's): the sockets go in /run/coaxial instead.
@@ -341,14 +338,11 @@ func serviceStatus() string {
 }
 
 func followLogs() int {
-	adoptUserBus()
-	base, system := linuxSystemctlFor(unit)
-	args := []string{"-u", unit, "-n", "100", "-f"}
-	if !system {
-		args = []string{"--user-unit", unit, "-n", "100", "-f"}
+	if _, err := os.Stat(logPath()); err != nil {
+		fmt.Fprintln(stderr, "coaxial: no log yet at", logPath(), "(the service writes it; a crash shows in: journalctl -u coaxial)")
+		return 1
 	}
-	_ = base
-	if streamRun("journalctl", args...) != nil {
+	if streamRun("tail", "-n", "100", "-F", logPath()) != nil {
 		return 1
 	}
 	return 0
