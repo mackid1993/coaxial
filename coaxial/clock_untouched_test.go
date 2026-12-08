@@ -81,7 +81,7 @@ func TestClockUntouchedLive(t *testing.T) {
 			if asked != 1 {
 				t.Errorf("the provider was asked %d times, want once", asked)
 			}
-			clockCarried(t, "the device that watched from the start", s.data, first.read, at)
+			clockCarried(t, "the device that watched from the start", s.data, first.read, at, c.cut > 0)
 			if len(late.read) < 3*188 {
 				t.Fatalf("the device that joined was sent %d bytes", len(late.read))
 			}
@@ -92,7 +92,7 @@ func TestClockUntouchedLive(t *testing.T) {
 			if k >= at {
 				t.Fatalf("the device that joined was started at byte %d, after the clock's restart at byte %d: nothing to test", k, at)
 			}
-			clockCarried(t, fmt.Sprintf("the device that joined at byte %d", k), s.data[k:], late.read, at-k)
+			clockCarried(t, fmt.Sprintf("the device that joined at byte %d", k), s.data[k:], late.read, at-k, c.cut > 0)
 		})
 	}
 }
@@ -200,10 +200,21 @@ func TestClockUntouchedHLSBridge(t *testing.T) {
 // clockCarried: got is the provider's stream src with its clock carried on from its restart (near byte at): every
 // byte arrived, none was changed before the restart's neighbourhood, only timestamp fields differ after it, and no
 // PCR, PTS or DTS line jumps back or far forward anywhere in what was sent.
-func clockCarried(t *testing.T, who string, src, got []byte, at int) {
+//
+// cut: a read ended inside the packet the clock restarts in. Nothing is held back, so that packet's start, its
+// timestamps with it, had gone to the player before the restart could be seen: that one packet keeps the
+// provider's timestamps (a known limit, see clockFix). It is left out of the check, once; everything after it
+// must be carried on.
+func clockCarried(t *testing.T, who string, src, got []byte, at int, cut bool) {
 	t.Helper()
 	if len(got) != len(src) {
 		t.Fatalf("%s was sent %d bytes of %d", who, len(got), len(src))
+	}
+	if cut {
+		if j := firstPCRJump(got); j >= 0 && j%188 == 0 && j+188 <= len(got) {
+			got = append(append([]byte(nil), got[:j]...), got[j+188:]...)
+			src = append(append([]byte(nil), src[:j]...), src[j+188:]...)
+		}
 	}
 	if d := diffIndex(src, got); d >= 0 && d < at-2*188*200 {
 		t.Errorf("%s: a byte was changed at %d, long before the clock started over at %d", who, d, at)
@@ -246,6 +257,25 @@ func diffIndex(a, b []byte) int {
 	}
 	if len(a) != len(b) {
 		return min(len(a), len(b))
+	}
+	return -1
+}
+
+// firstPCRJump: the byte where the PCR first steps back or far forward, -1 if it never does.
+func firstPCRJump(b []byte) int {
+	last := int64(-1)
+	for i := 0; i+188 <= len(b); i += 188 {
+		pk := b[i : i+188]
+		if pk[0] != 0x47 || pk[3]&0x20 == 0 || pk[4] < 7 || pk[5]&0x10 == 0 {
+			continue
+		}
+		v := int64(pk[6])<<25 | int64(pk[7])<<17 | int64(pk[8])<<9 | int64(pk[9])<<1 | int64(pk[10])>>7
+		if last >= 0 {
+			if d := tsDiff(v, last); d < -90000 || d > 30*90000 {
+				return i
+			}
+		}
+		last = v
 	}
 	return -1
 }

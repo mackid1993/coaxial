@@ -966,7 +966,9 @@ func (c *clockFix) raw(clock float64) float64 {
 // bytes of the stream were passed on before data (packets are 188 bytes from the stream's start). A read often
 // ends inside a packet: its start goes on as it came and a copy is kept, so that when the rest comes the packet is
 // looked at whole and the part of it still to go out is rewritten too. A stream whose clock never jumped is passed
-// on exactly as read.
+// on exactly as read. The one limit: when a read ends inside the first bytes of the very packet the clock starts
+// over in, that packet's timestamps had gone out before the restart could be seen, so that one packet keeps the
+// provider's; every packet after it is carried on. (Holding those bytes back would avoid it, and hold video.)
 func (c *clockFix) fix(data []byte, off int64) []byte {
 	if !c.started {
 		c.started, c.last, c.lastPTS, c.pcrPID, c.videoPID, c.next = true, -1, -1, -1, -1, -1
