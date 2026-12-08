@@ -914,7 +914,8 @@ type clockFix struct {
 	pcrPID   int
 	videoPID int
 	started  bool
-	part     []byte // a copy of the start of a packet whose rest has not come yet (it was passed on as it came)
+	carry    []byte // after a jump: the start of a packet whose rest has not come yet, kept back until it comes
+	part     []byte // before any jump: a copy of the start of such a packet (it was passed on as it came)
 	next     int64  // where in the stream the next packet starts (packets are not always 188 bytes apart: a
 	//                provider can cut one short), -1: not known, find it
 }
@@ -962,16 +963,24 @@ func (c *clockFix) raw(clock float64) float64 {
 	return float64(((int64(math.Round(clock*90000))-c.off)%clockWrap+clockWrap)%clockWrap) / 90000
 }
 
-// fix rewrites the timestamps in data in place and returns it, all of it: nothing is held back. off: how many
-// bytes of the stream were passed on before data (packets are 188 bytes from the stream's start). A read often
-// ends inside a packet: its start goes on as it came and a copy is kept, so that when the rest comes the packet is
-// looked at whole and the part of it still to go out is rewritten too. A stream whose clock never jumped is passed
-// on exactly as read. The one limit: when a read ends inside the first bytes of the very packet the clock starts
-// over in, that packet's timestamps had gone out before the restart could be seen, so that one packet keeps the
-// provider's; every packet after it is carried on. (Holding those bytes back would avoid it, and hold video.)
+// fix rewrites the timestamps in data in place and returns what to pass on. off: how many bytes of the stream were
+// passed on before data (packets are 188 bytes from the stream's start). A read often ends inside a packet.
+//   - Until the clock has jumped nothing is held back: such a packet's start goes on as it came and a copy is kept,
+//     so that when its rest comes the packet is looked at whole (a jump in it is seen) and the part still to go
+//     out is rewritten. A stream whose clock never jumps is passed on exactly as read.
+//   - Once it has jumped (Nov 24 as it was), the start of an unfinished packet is kept back until its rest comes,
+//     so that its timestamps are rewritten too; half a packet is of no use to a player, so nothing it could play
+//     waits.
+//
+// The one limit: when a read ends inside the first bytes of the very packet the clock starts over in, that
+// packet's timestamps had gone out before the restart could be seen, so that one packet keeps the provider's.
 func (c *clockFix) fix(data []byte, off int64) []byte {
 	if !c.started {
 		c.started, c.last, c.lastPTS, c.pcrPID, c.videoPID, c.next = true, -1, -1, -1, -1, -1
+	}
+	if len(c.carry) > 0 {
+		data = append(c.carry, data...)
+		c.carry = nil
 	}
 	i := -1
 	if len(c.part) > 0 && c.next == off-int64(len(c.part)) {
@@ -1012,7 +1021,12 @@ func (c *clockFix) fix(data []byte, off int64) []byte {
 	}
 	c.next = off + int64(i)
 	if i < len(data) && data[i] == 0x47 {
-		c.part = append([]byte(nil), data[i:]...)
+		if c.off != 0 {
+			c.carry = append([]byte(nil), data[i:]...)
+			data = data[:i]
+		} else {
+			c.part = append([]byte(nil), data[i:]...)
+		}
 	}
 	return data
 }
