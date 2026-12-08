@@ -1,10 +1,11 @@
 package main
 
-// The stream's clock is passed on as the provider sends it. When a provider's stream starts its clock over
-// in the middle of a connection (a 24/7 channel moving on to its next episode: the PCR, PTS and DTS go from
-// some 1344 s back to under a second), nothing is rewritten, held or left out: what a device reads is the
-// provider's bytes, timestamps included. That holds for a provider's own MPEG-TS (tsSource) and for MPEG-TS
-// made from a provider's HLS (hlsSource).
+// When a provider's own MPEG-TS stream (tsSource) starts its clock over in the middle of a connection (a 24/7
+// channel moving on to its next episode, or a provider's server starting a stream over mid-show: the PCR, PTS
+// and DTS go from some 1344 s back to under a second), the clock is carried on (clockFix): from the restart
+// on, every timestamp gets one offset so that it follows on from the last one sent, and players never see
+// time go backwards. Nothing is held or left out, and until a restart the provider's bytes pass byte for byte.
+// MPEG-TS made from a provider's HLS (hlsSource) is passed on as it is made.
 
 import (
 	"bytes"
@@ -32,9 +33,9 @@ func untouchedStream(t *testing.T, seed uint64, secs int) (s *wreckStream, at in
 	return s, at
 }
 
-// Live MPEG-TS: a device that watches from the start reads the provider's stream byte for byte, through the
-// clock's restart and to the end, none of it late, and the provider is asked once. A device that joins before
-// the restart reads the provider's bytes from where it was started, through the restart, to the end.
+// Live MPEG-TS: a device that watches from the start reads the provider's stream byte for byte up to the
+// clock's restart, and from there the same bytes with only the timestamps moved so the clock carries on; the
+// provider is asked once. A device that joins before the restart reads the same from where it was started.
 func TestClockUntouchedLive(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -71,14 +72,27 @@ func TestClockUntouchedLive(t *testing.T) {
 			if late.status != 200 {
 				t.Fatalf("the second device: status %d", late.status)
 			}
-			r := &wreckRun{p: p, v: first, end: time.Since(p.start).Seconds()}
-			r.checked(t, []int{1})
-			if r.own != 1 {
-				t.Errorf("the device was sent the place where the provider's clock starts over %d times, want once", r.own)
+			if first.status != 200 {
+				t.Fatalf("the channel: status %d", first.status)
 			}
-			if !bytes.Equal(first.read, s.data) {
-				t.Errorf("the device that watched from the start was not sent the provider's stream byte for byte (%d bytes sent, %d arrived): %s",
-					len(s.data), len(first.read), diffAt(s.data, first.read))
+			p.mu.Lock()
+			asked := len(p.asks)
+			p.mu.Unlock()
+			if asked != 1 {
+				t.Errorf("the provider was asked %d times, want once", asked)
+			}
+			// What the device should read: the provider's stream with the clock carried on from the restart.
+			var cf clockFix
+			want := cf.fix(append([]byte(nil), s.data...), 0)
+			if !bytes.Equal(want[:at], s.data[:at]) {
+				t.Fatalf("the clock was moved before it started over")
+			}
+			if j, from, to := ecFirstJump(ecStamps(want)); j >= 0 {
+				t.Fatalf("the clock still jumps at byte %d after it was carried on (%.3f s, then %.3f s)", j, from, to)
+			}
+			if !bytes.Equal(first.read, want) {
+				t.Errorf("the device that watched from the start was not sent the provider's stream with its clock carried on (%d bytes, %d arrived): %s",
+					len(want), len(first.read), diffAt(want, first.read))
 			}
 			if len(late.read) < 3*188 {
 				t.Fatalf("the device that joined was sent %d bytes", len(late.read))
@@ -90,9 +104,9 @@ func TestClockUntouchedLive(t *testing.T) {
 			if k >= at {
 				t.Fatalf("the device that joined was started at byte %d, after the clock's restart at byte %d: nothing to test", k, at)
 			}
-			if !bytes.Equal(late.read, s.data[k:]) {
-				t.Errorf("the device that joined at byte %d was not sent the provider's stream byte for byte from there on (%d bytes sent, %d arrived): %s",
-					k, len(s.data)-k, len(late.read), diffAt(s.data[k:], late.read))
+			if !bytes.Equal(late.read, want[k:]) {
+				t.Errorf("the device that joined at byte %d was not sent the stream with its clock carried on from there (%d bytes, %d arrived): %s",
+					k, len(want)-k, len(late.read), diffAt(want[k:], late.read))
 			}
 		})
 	}
