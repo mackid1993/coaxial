@@ -824,7 +824,7 @@ from, at download, so no gluetun version is assumed:
 - **Status page.** `http://<this machine>:<any provider's port>/status` is a plain page with the VPN's exit address,
   each provider's account status and what is playing (live channels, and movies and episodes). A provider's account
   is read only once nothing has played for 10 minutes, on any provider; until then a provider serving video shows as
-  up and one not read yet as not checked. The exit address and the VPN ping are not looked up while anything plays. The exit address is asked of `ipinfo.io` through the VPN. Channel names come from each
+  up and one not read yet as not checked. The exit address is asked of `ipinfo.io` through the VPN, playing or not; the VPN ping is not made while anything plays (the last one is shown). Channel names come from each
   provider's channel list: fetched once a day after an hour with nothing playing, or with the button on the provider's
   card, and kept in `names.json` in the config folder.
 - **The log.** See [The log](#the-log).

@@ -114,9 +114,11 @@ func insideStatus(w http.ResponseWriter, r *http.Request) {
 // asked for in the background and is there the next time.
 func statusData() map[string]any {
 	// The exit address and the ping, while the page is open: one look-up of the address every 5 minutes, three
-	// small packets every 30 s. Not while anything plays or records (rule 1): the page shows the last ones.
+	// small packets every 30 s. The address look-up is one small web request and runs playing or not, so the
+	// page always says where the VPN comes out (a start while something played left it blank). The ping waits
+	// until nothing plays or records (rule 1): the page shows the last one.
+	go whereAmI()
 	if len(playingNow()) == 0 {
-		go whereAmI()
 		go kept("ping", 30, func(context.Context) (any, error) {
 			if ms, ok := vpnPing(); ok {
 				return ms, nil

@@ -521,15 +521,13 @@ func statusPage(w http.ResponseWriter, r *http.Request) {
 	var pinged bool
 	var wg sync.WaitGroup
 	wg.Add(len(good))
-	if len(playingNow()) == 0 { // (not while anything plays, rule 1: then the last ones, see statusData)
-		wg.Add(2)
-		go func() { defer wg.Done(); where = whereAmI() }()
+	wg.Add(1)
+	go func() { defer wg.Done(); where = whereAmI() }() // (playing or not, see statusData)
+	if len(playingNow()) == 0 {                         // (the ping not while anything plays, rule 1: then the last one, see statusData)
+		wg.Add(1)
 		go func() { defer wg.Done(); ping, pinged = vpnPing() }()
 	} else {
 		mu.Lock()
-		if k := keptValues["where"]; k != nil {
-			where = k.value
-		}
 		if k := keptValues["ping"]; k != nil {
 			ping, pinged = k.value.(float64)
 		}
