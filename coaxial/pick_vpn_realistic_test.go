@@ -228,9 +228,9 @@ func TestVRPickInUseRoundsAreNotFullRounds(t *testing.T) {
 }
 
 // probeTick moves the VPN by itself only once nothing has played for probeIdle. The first round after a start
-// and a round asked for from the page run whatever plays (pings cut nothing), and with no server chosen yet the
-// best one is ready at once: neither may move the VPN while something plays. Once nothing has played for
-// probeIdle, the same tick moves it.
+// waits for the quiet spell like every other (rule 1); a round asked for from the page runs whatever plays, and
+// with no server chosen yet the best one is ready at once: neither may move the VPN while something plays.
+// Once nothing has played for probeIdle, the same tick moves it.
 func TestVRPickTickMovesOnlyAfterTheQuietSpell(t *testing.T) {
 	oldWait := switchWait
 	switchWait = 300 * time.Millisecond // (the stand-in VPN never comes up: the move is given up at once)
@@ -245,9 +245,16 @@ func TestVRPickTickMovesOnlyAfterTheQuietSpell(t *testing.T) {
 		defer l.mu.Unlock()
 		return len(l.probeSkip) > 0 || l.vpnKey != "" || l.pick.Env != ""
 	}
-	l.probeTick(0) // the first round after a start, with something playing
+	l.probeTick(0) // the first round after a start, before a quiet spell: no round at all
+	l.mu.Lock()
+	early := !l.probeAt.IsZero()
+	l.mu.Unlock()
+	if early || moved() {
+		t.Fatalf("the first round after a start ran before a quiet spell (pinged %v, moved %v)", early, moved())
+	}
+	l.probeRound(true) // (a round, as the page's button or a quiet spell would bring)
 	if moved() {
-		t.Fatalf("the first round after a start moved the VPN while something played")
+		t.Fatalf("a round moved the VPN by itself")
 	}
 	l.mu.Lock()
 	ready, pinged := l.betterReady(), !l.probeAt.IsZero()

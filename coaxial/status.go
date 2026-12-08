@@ -205,8 +205,9 @@ func account(port string, wait time.Duration) map[string]any {
 	// "Nothing plays right now" is not enough for a read that is due again: a viewer between two channels, or
 	// one whose player dropped out and is on its way back, found the login made just as it tuned. Such a read
 	// waits until nothing has played for quietSpell, as the launcher's timed work does. The first read after
-	// a start does not wait: the page has nothing to show for the provider until it is made.
-	quiet := st.tried < 0 || lastPlayed == 0 || mono()-lastPlayed >= quietSpell.Seconds()
+	// a start waits too (a restart between two channels is no quiet spell): until then the page shows the
+	// provider as not checked, or up while it serves video.
+	quiet := mono()-math.Max(lastPlayed, 1e6) >= quietSpell.Seconds() // (1e6: mono() at the start)
 	if !busy && quiet && st.task == nil && mono()-st.tried >= every {
 		st.tried, st.task = mono(), make(chan struct{})
 		go func(done chan struct{}) {

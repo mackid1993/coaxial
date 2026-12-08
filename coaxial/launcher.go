@@ -132,6 +132,8 @@ type launcher struct {
 	pickAt           time.Time
 	probing          bool                  // a ping round is running (probe.go)
 	probeAsked       bool                  // ...and one was asked for from the page
+	probeQuiet       bool                  // the running round was not asked for: it stops when anything starts to play
+	probeHalted      bool                  // ...and it did stop so (its pings are not counted)
 	probeKey         string                // the settings the rounds below were for
 	probeAt          time.Time             // the last round of every server
 	probeInUseAt     time.Time             // the last round of the one in use

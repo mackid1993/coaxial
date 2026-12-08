@@ -934,7 +934,7 @@ var updateWait = 2 * time.Minute // the VPN must be up again within this, or the
 // round and the look for a newer VPN program (rule 1). "Nothing plays right now" is not enough. A viewer whose
 // player dropped out for half a minute and is on its way back found every VPN server being pinged and the
 // registry asked just as it tuned again. (A variable for the tests.)
-var quietSpell = 5 * time.Minute
+var quietSpell = 10 * time.Minute
 
 // errSkipped: the newest build is the one left alone (see skipped).
 var errSkipped = errors.New("the newest build is the one left alone after an update it did not connect with")
