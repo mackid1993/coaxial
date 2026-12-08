@@ -900,6 +900,180 @@ func passHeaders(in http.Header) http.Header {
 	return out
 }
 
+// clockFix keeps a live channel's clock running on. When a provider's feed starts a new file (a 24/7
+// channel moving on to the next episode), the stream's timestamps start over, at or near zero, in the middle
+// of the connection. Players read that as time going backwards and play video they already have again. So
+// from such a jump on, every timestamp (PCR, PTS, DTS) is moved by one offset that makes the new file carry
+// on from where the old one stopped. A stream whose clock runs on normally is never touched (offset 0);
+// nothing is added, held back or taken out, only the timestamp fields of packets already passing are
+// rewritten. The clock's own wrap after about 26 hours is not a jump.
+type clockFix struct {
+	off      int64 // added to every timestamp, modulo 2^33
+	last     int64 // the newest PCR passed on (after the offset); -1: none yet
+	lastPTS  int64 // the newest video PTS passed on (after the offset); -1: none yet
+	pcrPID   int
+	videoPID int
+	started  bool
+	carry    []byte // after a jump: the start of a packet whose rest has not come yet
+	next     int64  // where in the stream the next packet starts (packets are not always 188 bytes apart: a
+	//                provider can cut one short), -1: not known, find it
+}
+
+const clockWrap = int64(1) << 33
+
+// tsDiff: a-b on the 33-bit clock, from -2^32 to 2^32.
+func tsDiff(a, b int64) int64 {
+	d := (a - b) % clockWrap
+	if d < 0 {
+		d += clockWrap
+	}
+	if d >= clockWrap/2 {
+		d -= clockWrap
+	}
+	return d
+}
+
+func (c *clockFix) jumped(v, last int64) bool {
+	if last < 0 {
+		return false
+	}
+	d := tsDiff(v, last)
+	return d < -3*90000 || d > 30*90000
+}
+
+func readTS(b []byte) int64 {
+	return int64(b[0]>>1&7)<<30 | int64(b[1])<<22 | int64(b[2]>>1)<<15 | int64(b[3])<<7 | int64(b[4]>>1)
+}
+
+func writeTS(b []byte, v int64) {
+	v = ((v % clockWrap) + clockWrap) % clockWrap
+	b[0] = b[0]&0xf1 | byte(v>>29)&0x0e
+	b[1] = byte(v >> 22)
+	b[2] = b[2]&0x01 | byte(v>>14)&0xfe
+	b[3] = byte(v >> 7)
+	b[4] = b[4]&0x01 | byte(v<<1)&0xfe
+}
+
+// raw: a clock passed on (seconds, offset added) on the provider's own clock again.
+func (c *clockFix) raw(clock float64) float64 {
+	if clock < 0 || c.off == 0 {
+		return clock
+	}
+	return float64(((int64(math.Round(clock*90000))-c.off)%clockWrap+clockWrap)%clockWrap) / 90000
+}
+
+// fix rewrites the timestamps in data in place and returns what to pass on. off: how many bytes of the stream
+// were passed on before data (packets are 188 bytes from the stream's start). Once the clock has jumped, the
+// start of a packet whose rest is still on its way is kept back until the rest comes, so that its timestamps
+// can be rewritten too; half a packet is of no use to a player, so nothing it could play waits. A stream
+// whose clock never jumped is passed on exactly as read.
+func (c *clockFix) fix(data []byte, off int64) []byte {
+	if !c.started {
+		c.started, c.last, c.lastPTS, c.pcrPID, c.videoPID, c.next = true, -1, -1, -1, -1, -1
+	}
+	if len(c.carry) > 0 {
+		data = append(c.carry, data...)
+		c.carry = nil
+	}
+	i := -1
+	if c.next >= off && c.next-off <= int64(len(data)) {
+		i = int(c.next - off)
+	} else if g := c.next + 188 - off; c.next >= 0 && g >= 0 && g <= int64(len(data)) &&
+		(g == int64(len(data)) || data[g] == 0x47 && (g+188 >= int64(len(data)) || data[g+188] == 0x47)) {
+		i = int(g) // the last read ended inside a packet: the next one starts 188 bytes after it (when it does)
+	}
+	for ; ; i += 188 {
+		if i < 0 || i < len(data) && (data[i] != 0x47 || i+188 < len(data) && data[i+188] != 0x47) {
+			// Not on a packet start, or on the start of a packet the provider cut short (the next one does not follow
+			// 188 bytes on), or the first read: find the next place where packet starts follow 188 bytes apart. Bytes
+			// before it are passed on untouched, never rewritten.
+			from := i + 1
+			if i < 0 {
+				from = 0
+			}
+			i = syncAt(data, from)
+			if i < 0 {
+				c.next = -1
+				return data
+			}
+		}
+		if i+188 > len(data) {
+			break
+		}
+		p := data[i : i+188]
+		pid := int(p[1]&0x1f)<<8 | int(p[2])
+		pos := 4
+		if p[3]&0x20 != 0 { // an adaptation field
+			pos = 5 + int(p[4])
+			if p[4] >= 7 && p[5]&0x10 != 0 && (c.pcrPID < 0 || pid == c.pcrPID) {
+				c.pcrPID = pid
+				raw := int64(p[6])<<25 | int64(p[7])<<17 | int64(p[8])<<9 | int64(p[9])<<1 | int64(p[10])>>7
+				v := (raw + c.off) % clockWrap
+				if c.jumped(v, c.last) {
+					c.off = ((c.off+tsDiff(c.last, v)+3600)%clockWrap + clockWrap) % clockWrap // (40 ms after the last one)
+					v = (raw + c.off) % clockWrap
+					say("a channel's clock started over (a new file in the provider's feed); its timestamps now carry on from where they were")
+				}
+				c.last = v
+				p[6], p[7], p[8], p[9] = byte(v>>25), byte(v>>17), byte(v>>9), byte(v>>1)
+				p[10] = p[10]&0x7f | byte(v<<7)&0x80
+			}
+		}
+		if p[1]&0x40 == 0 || p[3]&0x10 == 0 || pos+14 > 188 { // not the start of a PES packet
+			continue
+		}
+		e := p[pos:]
+		if e[0] != 0 || e[1] != 0 || e[2] != 1 || !(e[3] >= 0xc0 && e[3] <= 0xef || e[3] == 0xbd) || e[6]&0xc0 != 0x80 {
+			continue // (not audio, video or private stream 1 with an MPEG-2 header)
+		}
+		flags := e[7] >> 6
+		if flags&2 == 0 || pos+19 > 188 && flags == 3 {
+			continue
+		}
+		pts := readTS(e[9:14])
+		if e[3] >= 0xe0 && (c.videoPID < 0 || pid == c.videoPID) { // video: the jump may show here before any PCR
+			c.videoPID = pid
+			v := (pts + c.off) % clockWrap
+			if c.jumped(v, c.lastPTS) {
+				c.off = ((c.off+tsDiff(c.lastPTS, v)+3600)%clockWrap + clockWrap) % clockWrap
+				say("a channel's clock started over (a new file in the provider's feed); its timestamps now carry on from where they were")
+			}
+			c.lastPTS = (pts + c.off) % clockWrap
+		}
+		if c.off == 0 {
+			continue
+		}
+		writeTS(e[9:14], pts+c.off)
+		if flags == 3 {
+			writeTS(e[14:19], readTS(e[14:19])+c.off)
+		}
+	}
+	c.next = off + int64(i)
+	if c.off != 0 && i < len(data) && data[i] == 0x47 {
+		c.carry = append([]byte(nil), data[i:]...)
+		data = data[:i]
+	}
+	return data
+}
+
+// syncAt: the first position at or after from where a packet starts and the next one does too, 188 bytes on (and the
+// one after that, when data reaches it). When data ends before that can be seen: the first 0x47 near the end that
+// could be a packet start, to be checked when more arrives. -1 when there is none.
+func syncAt(data []byte, from int) int {
+	j := max(from, 0)
+	for ; j+188 < len(data); j++ {
+		if data[j] == 0x47 && data[j+188] == 0x47 && (j+376 >= len(data) || data[j+376] == 0x47) {
+			return j
+		}
+	}
+	for ; j < len(data); j++ {
+		if data[j] == 0x47 {
+			return j
+		}
+	}
+	return -1
+}
+
 // tsSource: the provider's own MPEG-TS stream, passed on as it comes. When the provider ends it, or sends nothing
 // for liveQuiet, the channel is closed and its readers' connections with it (run), as the provider's own
 // connection would have ended for a player straight at it: each player asks again by itself, and the first
@@ -929,6 +1103,8 @@ func tsSource(target string, h http.Header, a *askLog) source {
 			ch.hdr = passOn
 			mu.Unlock()
 			buf := make([]byte, 65536)
+			var clk clockFix // keeps the stream's clock running on when the provider's feed starts a new file
+			sent := int64(0)
 			for first := true; ; first = false {
 				setWait(r, liveQuiet)
 				n, err := r.Body.Read(buf)
@@ -938,7 +1114,11 @@ func tsSource(target string, h http.Header, a *askLog) source {
 				if n > 0 {
 					st.got(n) // (a few sums; a line only after a long silence or every 10 minutes)
 					began := mono()
-					if !yield(append([]byte(nil), buf[:n]...)) {
+					// The provider's clock starting over (a 24/7 channel's next file) is carried on (clockFix);
+					// a stream whose clock never jumps is passed on exactly as read.
+					data := clk.fix(append([]byte(nil), buf[:n]...), sent)
+					sent += int64(len(data))
+					if len(data) > 0 && !yield(data) {
 						return errStop
 					}
 					// Time the channel waited for its only reader (see yield) is not the provider being
