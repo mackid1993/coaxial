@@ -37,8 +37,8 @@ import (
 )
 
 const (
-	joinSeconds   = 10               // a joiner starts this far behind live: its cushion, handed over in its first seconds
-	keepSeconds   = 15               // what is kept of each channel for joiners...
+	joinSeconds   = 25               // a joiner starts this far behind live: its cushion, handed over in its first seconds
+	keepSeconds   = 30               // what is kept of each channel for joiners...
 	ringMin       = 12 << 20         // ...never less than this
 	ringMax       = 64 << 20         // ...nor more than this
 	burstSeconds  = 2.5              // the provider's opening burst is measured over this and logged
