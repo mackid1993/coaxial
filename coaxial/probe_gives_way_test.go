@@ -11,6 +11,7 @@ import (
 // it measured is not kept (unanswered pings cut short are not loss). On Dec 7 a round of 257 servers, 60 pings
 // each, ran for 24 s across two channel changes. The page's button still runs a round through playback.
 func TestProbeRoundGivesWayToPlayback(t *testing.T) {
+	fakePings(t, nil, nil) // (no gluetun firewall to open in a test; pingIP is replaced below)
 	var stopped, pinged atomic.Int32
 	oldPing, oldMay, oldCheck := pingIP, roundMayGoOn, roundCheck
 	t.Cleanup(func() { pingIP, roundMayGoOn, roundCheck = oldPing, oldMay, oldCheck })
