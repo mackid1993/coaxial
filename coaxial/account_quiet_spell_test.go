@@ -13,8 +13,15 @@ import (
 // nothing plays. "Nothing plays right now" was the whole test: a viewer changing channel on MPEG-TS has no
 // channel open for a moment, and one whose player dropped out is on its way back. The page asks every 2 s, so
 // the login to the provider went out in that gap, just as the viewer tuned again (rule 1; the ping round and
-// the update check already wait for a quiet spell for the same reason). The first read after a start is still
-// made at once when nothing plays.
+// the update check already wait for a quiet spell for the same reason). The first read after a start waits
+// for a quiet spell too: a restart between two channels is no quiet spell.
+// longQuiet: Coaxial started a quiet spell ago (for tests about something else than the wait after a start).
+func longQuiet(t *testing.T) {
+	kept := quietFrom
+	quietFrom = 0
+	t.Cleanup(func() { quietFrom = kept })
+}
+
 func TestAccountReadWaitsForAQuietSpell(t *testing.T) {
 	var logins atomic.Int32
 	prov := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,9 +65,17 @@ func TestAccountReadWaitsForAQuietSpell(t *testing.T) {
 		}
 	}
 
+	keptFrom := quietFrom
+	defer func() { quietFrom = keptFrom }()
+	quietFrom = mono() // Coaxial has just started
 	polls(time.Second)
+	if n := logins.Load(); n != 0 {
+		t.Fatalf("Coaxial had just started and the account was read %d time(s): the quiet spell was not waited for", n)
+	}
+	quietFrom = 0          // it started a quiet spell ago, and nothing has played
+	polls(4 * time.Second) // (a channel another test played may still count: one quiet spell, 3 s here)
 	if n := logins.Load(); n == 0 {
-		t.Fatalf("nothing plays and the page is opened for the first time: the account was not read")
+		t.Fatalf("nothing has played since a start a quiet spell ago and the page is open: the account was not read")
 	}
 	mu.Lock()
 	channels[ch.key] = ch // a viewer tunes in

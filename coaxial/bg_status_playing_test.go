@@ -14,6 +14,10 @@ import (
 // account read already waits for that (344c463); the channel-name list (player_api.php with the provider's
 // login and action=get_live_streams, the whole live list) must wait the same way.
 func TestStatusPageAsksNoProviderWhilePlaying(t *testing.T) {
+	longQuiet(t)
+	keptQuiet := quietSpell
+	quietSpell = time.Second // (10 minutes for real: the control below comes after a channel closed)
+	defer func() { quietSpell = keptQuiet }()
 	var hits atomic.Int32
 	var last atomic.Value
 	last.Store("")

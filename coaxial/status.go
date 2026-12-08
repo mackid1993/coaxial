@@ -179,6 +179,10 @@ func playerAPI(ctx context.Context, port, extra string) (int, []byte, error) {
 }
 
 // apiKind: what a background player_api request is, for its log line.
+// quietFrom: when the quiet spell after a start begins: the start itself (mono() starts at 1e6). A variable for
+// the tests.
+var quietFrom = 1e6
+
 func apiKind(extra string) string {
 	if strings.Contains(extra, "action=get_live_streams") {
 		return "provider channel-name list for the status page"
@@ -207,7 +211,7 @@ func account(port string, wait time.Duration) map[string]any {
 	// waits until nothing has played for quietSpell, as the launcher's timed work does. The first read after
 	// a start waits too (a restart between two channels is no quiet spell): until then the page shows the
 	// provider as not checked, or up while it serves video.
-	quiet := mono()-math.Max(lastPlayed, 1e6) >= quietSpell.Seconds() // (1e6: mono() at the start)
+	quiet := mono()-math.Max(lastPlayed, quietFrom) >= quietSpell.Seconds()
 	if !busy && quiet && st.task == nil && mono()-st.tried >= every {
 		st.tried, st.task = mono(), make(chan struct{})
 		go func(done chan struct{}) {
