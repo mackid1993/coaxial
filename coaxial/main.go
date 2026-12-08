@@ -59,7 +59,7 @@ const (
 	// lumps, 15 to 17 s at peak load, see gapWarn), and no longer than a player's own wait for bytes: a
 	// connection that went quiet without closing (through a VPN tunnel that can happen) would otherwise hold
 	// every reader on the channel, and a player that asked again would be put back on the same quiet stream.
-	liveQuiet = 20
+	liveQuiet = 25
 )
 
 var mu sync.Mutex // all shared state; held only between waits (the Python ran on one thread)
@@ -914,7 +914,7 @@ type clockFix struct {
 	pcrPID   int
 	videoPID int
 	started  bool
-	carry    []byte // after a jump: the start of a packet whose rest has not come yet
+	part     []byte // a copy of the start of a packet whose rest has not come yet (it was passed on as it came)
 	next     int64  // where in the stream the next packet starts (packets are not always 188 bytes apart: a
 	//                provider can cut one short), -1: not known, find it
 }
@@ -962,26 +962,32 @@ func (c *clockFix) raw(clock float64) float64 {
 	return float64(((int64(math.Round(clock*90000))-c.off)%clockWrap+clockWrap)%clockWrap) / 90000
 }
 
-// fix rewrites the timestamps in data in place and returns what to pass on. off: how many bytes of the stream
-// were passed on before data (packets are 188 bytes from the stream's start). Once the clock has jumped, the
-// start of a packet whose rest is still on its way is kept back until the rest comes, so that its timestamps
-// can be rewritten too; half a packet is of no use to a player, so nothing it could play waits. A stream
-// whose clock never jumped is passed on exactly as read.
+// fix rewrites the timestamps in data in place and returns it, all of it: nothing is held back. off: how many
+// bytes of the stream were passed on before data (packets are 188 bytes from the stream's start). A read often
+// ends inside a packet: its start goes on as it came and a copy is kept, so that when the rest comes the packet is
+// looked at whole and the part of it still to go out is rewritten too. A stream whose clock never jumped is passed
+// on exactly as read.
 func (c *clockFix) fix(data []byte, off int64) []byte {
 	if !c.started {
 		c.started, c.last, c.lastPTS, c.pcrPID, c.videoPID, c.next = true, -1, -1, -1, -1, -1
 	}
-	if len(c.carry) > 0 {
-		data = append(c.carry, data...)
-		c.carry = nil
-	}
 	i := -1
-	if c.next >= off && c.next-off <= int64(len(data)) {
+	if len(c.part) > 0 && c.next == off-int64(len(c.part)) {
+		need := 188 - len(c.part)
+		if need > len(data) { // (the rest is still not all here)
+			c.part = append(c.part, data...)
+			return data
+		}
+		if need == len(data) || data[need] == 0x47 {
+			whole := append(append([]byte(nil), c.part...), data[:need]...)
+			c.packet(whole)
+			copy(data[:need], whole[len(c.part):])
+			i = need
+		}
+	} else if c.next >= off && c.next-off <= int64(len(data)) {
 		i = int(c.next - off)
-	} else if g := c.next + 188 - off; c.next >= 0 && g >= 0 && g <= int64(len(data)) &&
-		(g == int64(len(data)) || data[g] == 0x47 && (g+188 >= int64(len(data)) || data[g+188] == 0x47)) {
-		i = int(g) // the last read ended inside a packet: the next one starts 188 bytes after it (when it does)
 	}
+	c.part = nil
 	for ; ; i += 188 {
 		if i < 0 || i < len(data) && (data[i] != 0x47 || i+188 < len(data) && data[i+188] != 0x47) {
 			// Not on a packet start, or on the start of a packet the provider cut short (the next one does not follow
@@ -1000,63 +1006,64 @@ func (c *clockFix) fix(data []byte, off int64) []byte {
 		if i+188 > len(data) {
 			break
 		}
-		p := data[i : i+188]
-		pid := int(p[1]&0x1f)<<8 | int(p[2])
-		pos := 4
-		if p[3]&0x20 != 0 { // an adaptation field
-			pos = 5 + int(p[4])
-			if p[4] >= 7 && p[5]&0x10 != 0 && (c.pcrPID < 0 || pid == c.pcrPID) {
-				c.pcrPID = pid
-				raw := int64(p[6])<<25 | int64(p[7])<<17 | int64(p[8])<<9 | int64(p[9])<<1 | int64(p[10])>>7
-				v := (raw + c.off) % clockWrap
-				if c.jumped(v, c.last) {
-					c.off = ((c.off+tsDiff(c.last, v)+3600)%clockWrap + clockWrap) % clockWrap // (40 ms after the last one)
-					v = (raw + c.off) % clockWrap
-					say("a channel's clock started over (a new file in the provider's feed); its timestamps now carry on from where they were")
-				}
-				c.last = v
-				p[6], p[7], p[8], p[9] = byte(v>>25), byte(v>>17), byte(v>>9), byte(v>>1)
-				p[10] = p[10]&0x7f | byte(v<<7)&0x80
-			}
-		}
-		if p[1]&0x40 == 0 || p[3]&0x10 == 0 || pos+14 > 188 { // not the start of a PES packet
-			continue
-		}
-		e := p[pos:]
-		if e[0] != 0 || e[1] != 0 || e[2] != 1 || !(e[3] >= 0xc0 && e[3] <= 0xef || e[3] == 0xbd) || e[6]&0xc0 != 0x80 {
-			continue // (not audio, video or private stream 1 with an MPEG-2 header)
-		}
-		flags := e[7] >> 6
-		if flags&2 == 0 || pos+19 > 188 && flags == 3 {
-			continue
-		}
-		pts := readTS(e[9:14])
-		if e[3] >= 0xe0 && (c.videoPID < 0 || pid == c.videoPID) { // video: the jump may show here before any PCR
-			c.videoPID = pid
-			v := (pts + c.off) % clockWrap
-			if c.jumped(v, c.lastPTS) {
-				c.off = ((c.off+tsDiff(c.lastPTS, v)+3600)%clockWrap + clockWrap) % clockWrap
-				say("a channel's clock started over (a new file in the provider's feed); its timestamps now carry on from where they were")
-			}
-			c.lastPTS = (pts + c.off) % clockWrap
-		}
-		if c.off == 0 {
-			continue
-		}
-		writeTS(e[9:14], pts+c.off)
-		if flags == 3 {
-			writeTS(e[14:19], readTS(e[14:19])+c.off)
-		}
+		c.packet(data[i : i+188])
 	}
 	c.next = off + int64(i)
-	// The start of a packet whose rest has not come yet is always kept back until it does (at most 187 bytes, of
-	// no use to a player on their own): passed on, a packet cut across two reads was never looked into, and
-	// when it was the first one after the clock started over, its timestamp went out unmoved.
 	if i < len(data) && data[i] == 0x47 {
-		c.carry = append([]byte(nil), data[i:]...)
-		data = data[:i]
+		c.part = append([]byte(nil), data[i:]...)
 	}
 	return data
+}
+
+// packet looks at one whole packet p: a jump in its clock moves the offset, and its PCR, PTS and DTS are rewritten
+// with it (in place).
+func (c *clockFix) packet(p []byte) {
+	pid := int(p[1]&0x1f)<<8 | int(p[2])
+	pos := 4
+	if p[3]&0x20 != 0 { // an adaptation field
+		pos = 5 + int(p[4])
+		if p[4] >= 7 && p[5]&0x10 != 0 && (c.pcrPID < 0 || pid == c.pcrPID) {
+			c.pcrPID = pid
+			raw := int64(p[6])<<25 | int64(p[7])<<17 | int64(p[8])<<9 | int64(p[9])<<1 | int64(p[10])>>7
+			v := (raw + c.off) % clockWrap
+			if c.jumped(v, c.last) {
+				c.off = ((c.off+tsDiff(c.last, v)+3600)%clockWrap + clockWrap) % clockWrap // (40 ms after the last one)
+				v = (raw + c.off) % clockWrap
+				say("a channel's clock started over (a new file in the provider's feed); its timestamps now carry on from where they were")
+			}
+			c.last = v
+			p[6], p[7], p[8], p[9] = byte(v>>25), byte(v>>17), byte(v>>9), byte(v>>1)
+			p[10] = p[10]&0x7f | byte(v<<7)&0x80
+		}
+	}
+	if p[1]&0x40 == 0 || p[3]&0x10 == 0 || pos+14 > 188 { // not the start of a PES packet
+		return
+	}
+	e := p[pos:]
+	if e[0] != 0 || e[1] != 0 || e[2] != 1 || !(e[3] >= 0xc0 && e[3] <= 0xef || e[3] == 0xbd) || e[6]&0xc0 != 0x80 {
+		return // (not audio, video or private stream 1 with an MPEG-2 header)
+	}
+	flags := e[7] >> 6
+	if flags&2 == 0 || pos+19 > 188 && flags == 3 {
+		return
+	}
+	pts := readTS(e[9:14])
+	if e[3] >= 0xe0 && (c.videoPID < 0 || pid == c.videoPID) { // video: the jump may show here before any PCR
+		c.videoPID = pid
+		v := (pts + c.off) % clockWrap
+		if c.jumped(v, c.lastPTS) {
+			c.off = ((c.off+tsDiff(c.lastPTS, v)+3600)%clockWrap + clockWrap) % clockWrap
+			say("a channel's clock started over (a new file in the provider's feed); its timestamps now carry on from where they were")
+		}
+		c.lastPTS = (pts + c.off) % clockWrap
+	}
+	if c.off == 0 {
+		return
+	}
+	writeTS(e[9:14], pts+c.off)
+	if flags == 3 {
+		writeTS(e[14:19], readTS(e[14:19])+c.off)
+	}
 }
 
 // syncAt: the first position at or after from where a packet starts and the next one does too, 188 bytes on (and the

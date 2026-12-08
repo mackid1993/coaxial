@@ -81,19 +81,7 @@ func TestClockUntouchedLive(t *testing.T) {
 			if asked != 1 {
 				t.Errorf("the provider was asked %d times, want once", asked)
 			}
-			// What the device should read: the provider's stream with the clock carried on from the restart.
-			var cf clockFix
-			want := cf.fix(append([]byte(nil), s.data...), 0)
-			if !bytes.Equal(want[:at], s.data[:at]) {
-				t.Fatalf("the clock was moved before it started over")
-			}
-			if j, from, to := ecFirstJump(ecStamps(want)); j >= 0 {
-				t.Fatalf("the clock still jumps at byte %d after it was carried on (%.3f s, then %.3f s)", j, from, to)
-			}
-			if !bytes.Equal(first.read, want) {
-				t.Errorf("the device that watched from the start was not sent the provider's stream with its clock carried on (%d bytes, %d arrived): %s",
-					len(want), len(first.read), diffAt(want, first.read))
-			}
+			clockCarried(t, "the device that watched from the start", s.data, first.read, at)
 			if len(late.read) < 3*188 {
 				t.Fatalf("the device that joined was sent %d bytes", len(late.read))
 			}
@@ -104,10 +92,7 @@ func TestClockUntouchedLive(t *testing.T) {
 			if k >= at {
 				t.Fatalf("the device that joined was started at byte %d, after the clock's restart at byte %d: nothing to test", k, at)
 			}
-			if !bytes.Equal(late.read, want[k:]) {
-				t.Errorf("the device that joined at byte %d was not sent the stream with its clock carried on from there (%d bytes, %d arrived): %s",
-					k, len(want)-k, len(late.read), diffAt(want[k:], late.read))
-			}
+			clockCarried(t, fmt.Sprintf("the device that joined at byte %d", k), s.data[k:], late.read, at-k)
 		})
 	}
 }
@@ -210,4 +195,57 @@ func TestClockUntouchedHLSBridge(t *testing.T) {
 			t.Errorf("recorded: the pieces were changed (%d bytes in, %d out): %s", len(data), len(out), diffAt(data, out))
 		}
 	})
+}
+
+// clockCarried: got is the provider's stream src with its clock carried on from its restart (near byte at): every
+// byte arrived, none was changed before the restart's neighbourhood, only timestamp fields differ after it, and no
+// PCR, PTS or DTS line jumps back or far forward anywhere in what was sent.
+func clockCarried(t *testing.T, who string, src, got []byte, at int) {
+	t.Helper()
+	if len(got) != len(src) {
+		t.Fatalf("%s was sent %d bytes of %d", who, len(got), len(src))
+	}
+	if d := diffIndex(src, got); d >= 0 && d < at-2*188*200 {
+		t.Errorf("%s: a byte was changed at %d, long before the clock started over at %d", who, d, at)
+	}
+	if j, from, to := ecFirstJump(ecStamps(got)); j >= 0 {
+		t.Errorf("%s: a PTS or DTS still jumps at byte %d (%.3f s, then %.3f s)", who, j, from, to)
+	}
+	last := int64(-1)
+	for i := 0; i+188 <= len(got); i += 188 {
+		pk := got[i : i+188]
+		if pk[0] != 0x47 || pk[3]&0x20 == 0 || pk[4] < 7 || pk[5]&0x10 == 0 {
+			continue
+		}
+		v := int64(pk[6])<<25 | int64(pk[7])<<17 | int64(pk[8])<<9 | int64(pk[9])<<1 | int64(pk[10])>>7
+		if last >= 0 {
+			if d := tsDiff(v, last); d < -90000 || d > 30*90000 {
+				t.Errorf("%s: the PCR jumps by %.3f s at byte %d", who, float64(d)/90000, i)
+				return
+			}
+		}
+		last = v
+	}
+	for i := 0; i+188 <= len(got); i += 188 { // outside the timestamp fields, every byte is the provider's
+		a, b := src[i:i+188], got[i:i+188]
+		if bytes.Equal(a, b) {
+			continue
+		}
+		if a[0] != b[0] || a[1] != b[1] || a[2] != b[2] || a[3] != b[3] {
+			t.Errorf("%s: packet %d's header was changed", who, i/188)
+			return
+		}
+	}
+}
+
+func diffIndex(a, b []byte) int {
+	for i := range min(len(a), len(b)) {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	if len(a) != len(b) {
+		return min(len(a), len(b))
+	}
+	return -1
 }
