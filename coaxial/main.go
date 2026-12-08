@@ -1049,7 +1049,10 @@ func (c *clockFix) fix(data []byte, off int64) []byte {
 		}
 	}
 	c.next = off + int64(i)
-	if c.off != 0 && i < len(data) && data[i] == 0x47 {
+	// The start of a packet whose rest has not come yet is always kept back until it does (at most 187 bytes, of
+	// no use to a player on their own): passed on, a packet cut across two reads was never looked into, and
+	// when it was the first one after the clock started over, its timestamp went out unmoved.
+	if i < len(data) && data[i] == 0x47 {
 		c.carry = append([]byte(nil), data[i:]...)
 		data = data[:i]
 	}
