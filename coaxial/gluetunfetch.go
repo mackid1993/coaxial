@@ -1193,10 +1193,15 @@ func (l *launcher) programUpdate() map[string]any {
 // watchEvery: how often watchProgram looks (a variable for the tests).
 var watchEvery = 20 * time.Second
 
+// dropAfter: how long the VPN must have been down on the server Coaxial chose before the choice is dropped (a
+// variable for the tests).
+var dropAfter = 2 * time.Minute
+
 func (l *launcher) watchProgram() {
 	time.Sleep(watchEvery)
 	var asked, quietSince, downSince time.Time
 	keptNoted := false // (said once per spell: the choice kept while video still went through)
+	var mended mending // (a dead tunnel started again: vpnmend.go)
 	bin := binDir(l.dir)
 	good := connected(bin)
 	for ; ; time.Sleep(watchEvery) {
@@ -1220,7 +1225,7 @@ func (l *launcher) watchProgram() {
 			// container was restarted in the middle of an update), is undone like a failed update.
 			if downSince.IsZero() {
 				downSince = time.Now()
-			} else if down := time.Since(downSince); (l.undoDue(good, down) || named && down > 2*time.Minute) && videoMovedWithin(30*time.Second) {
+			} else if down := time.Since(downSince); (l.undoDue(good, down) || named && down > dropAfter) && videoMovedWithin(30*time.Second) {
 				// The health check calls the VPN down, but video still goes through it: a look that fails while
 				// the tunnel works (a busy machine) must not cut what plays, nor mark the build it works on as one
 				// it never connected with. A dead tunnel stops video within seconds, and then it is done as below.
@@ -1235,14 +1240,19 @@ func (l *launcher) watchProgram() {
 			} else if l.undoBuild(good, down) {
 				downSince = time.Time{}
 				continue
-			} else if named && down > 2*time.Minute {
+			} else if named && down > dropAfter {
 				l.dropChoice()
 				downSince = time.Time{}
+			} else {
+				// An ordinary dead tunnel (and, before the 2 minutes above are over, any other): started again
+				// once no video moves. gluetun did this by itself, whatever played, until it was told not to.
+				l.mend(&mended, down)
 			}
 			quietSince = time.Time{}
 			continue
 		}
 		downSince, keptNoted = time.Time{}, false
+		mended.sawUp()
 		if works != "" && works != good {
 			writeWhole(filepath.Join(bin, "good.json"), map[string]string{"digest": works})
 			good = works
@@ -1254,12 +1264,12 @@ func (l *launcher) watchProgram() {
 		if !playing && !quietSince.IsZero() {
 			quiet = time.Since(quietSince)
 		}
-		began := time.Now()
 		l.probeTick(quiet)
-		if !playing && time.Since(began) > time.Second {
-			// A ping round or a server move took a while (a round is about 24 s): what plays is looked at
-			// again. A viewer who tuned in meanwhile stopped the round, and was then met by the registry
-			// look-up below, made on the look taken before the round (rule 1).
+		if !playing {
+			// What plays is looked at again after probeTick, however long it took (a ping round is about 24 s; a
+			// round that a viewer stops as it starts takes no time at all). A viewer who tuned in meanwhile
+			// stopped the round, and was then met by the registry look-up below, made on the look taken before
+			// the round (rule 1). The look asks the proxy part only, over its own socket.
 			playing = !nothingPlaying()
 		}
 		if playing {

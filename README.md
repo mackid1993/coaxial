@@ -485,6 +485,7 @@ restart the container. If the file is missing at start, coaxial writes `settings
 | `vpn.update_hours` | How often, in hours, gluetun refreshes its list of your VPN service's servers by itself (its `UPDATER_PERIOD`). 0, never, if left out: gluetun downloads the list through the VPN on its own timer whatever is playing, so coaxial leaves it off and `Refresh server list` does it when you ask. Set a number to turn it on anyway. |
 | `vpn.gluetun_version` | Which gluetun program runs: `latest` (also when left out) or a tag of gluetun's image such as `v3.41.3` to stay on one version. (`builtin`, from earlier versions, reads as `latest`: the image holds no copy of gluetun.) |
 | `WIREGUARD_MTU` (under `vpn.extra`) | WireGuard's packet size. coaxial sets 1320, gluetun's long-standing default, so the tunnel never depends on a size found at start. Set a number here only if your VPN service asks for one. |
+| `HEALTH_RESTART_VPN` (under `vpn.extra`) | Whether gluetun restarts the tunnel by itself when one of its own checks fails. coaxial sets `off`: gluetun does that whatever is playing, and a check can fail while the tunnel works. coaxial restarts a dead tunnel itself, only when no video is moving (see [the VPN server](#choosing-the-vpn-server)). Set `on` to hand it back to gluetun; coaxial then leaves it alone. |
 | `vpn.extra` | Any other gluetun variable under its own name, such as `OPENVPN_PROTOCOL`. It is applied last, so it wins over the settings above. Refused here and under `vpn`, because anyone who can reach the web page could use them: gluetun's `..._COMMAND` variables, OpenVPN options that run programs (such as `--up`) in `OPENVPN_FLAGS`, `HTTP_CONTROL_SERVER_*` settings other than `HTTP_CONTROL_SERVER_LOG`, and values on more than one line (except the OpenVPN certificate and keys). |
 
 gluetun keeps its server lists in `gluetun/servers` in the mounted folder, so they survive a restart.
@@ -596,6 +597,15 @@ leave both server boxes empty, coaxial chooses the server for you. It does not d
   health check fails while video still goes through the tunnel, the server is kept: the check can fail on a busy
   machine while the tunnel works, and starting the VPN again would cut what plays. Once no video has gone through for
   30 seconds, the choice is dropped as above.
+- **A tunnel that stops working is restarted by coaxial, never under a stream.** gluetun checks its tunnel by itself
+  and, left to its default, restarts it whenever a check fails, even while video is coming through. coaxial switches
+  that off and decides for itself: once gluetun's health check has failed for 90 seconds (30 for a tunnel that is made
+  but has not been up since it was started) and no video has reached a player for 30 seconds, it has gluetun stop and
+  start the tunnel. If that does not help it tries again after 1 minute, then 2, then every 5. While video still
+  arrives, or the proxy does not answer, nothing is restarted, and the log says why. This needs gluetun v3.41.0 or
+  newer: an older version named in `vpn.gluetun_version` ignores `HEALTH_RESTART_VPN` and still restarts the tunnel by
+  itself. A `HEALTH_RESTART_VPN` given in the container's own environment (compose) is replaced by coaxial's `off`;
+  `vpn.extra` is where to set it.
 - **The pinging** is done by [pro-bing](https://github.com/prometheus-community/pro-bing) (MIT), the ping library of
   the Prometheus project. See `ACKNOWLEDGMENTS.md`.
 

@@ -94,10 +94,11 @@ func mainCode(mode string) int {
 type child struct {
 	cmd     *exec.Cmd
 	done    chan struct{}
-	stopped bool   // stopped on purpose
-	ever    bool   // (the VPN) came up at least once
-	prog    string // (the VPN) the build it runs (its digest, "" for the built-in one)
-	pin     string // (the VPN) the server Coaxial chose and named for this start ("" for none)
+	stopped bool      // stopped on purpose
+	ever    bool      // (the VPN) came up at least once
+	prog    string    // (the VPN) the build it runs (its digest, "" for the built-in one)
+	pin     string    // (the VPN) the server Coaxial chose and named for this start ("" for none)
+	at      time.Time // (the VPN) when this program was started
 }
 
 type launcher struct {
@@ -237,6 +238,10 @@ func (l *launcher) gluetunEnv(s *settings) (env []string, key string, names []st
 		// whatever plays (rule 1). Off: the lists are fetched when gluetun starts its name server, and no more.
 		// Set DNS_UPDATE_PERIOD under vpn.extra to have them updated on a timer.
 		"DNS_UPDATE_PERIOD": "0",
+		// gluetun's image has it stop and start the tunnel whenever one of its own checks fails, whatever plays
+		// (rule 1). Off: gluetun still checks and reports, and Coaxial starts a dead tunnel again itself, only
+		// when no video moves (vpnmend.go). Set HEALTH_RESTART_VPN to on under vpn.extra to leave it to gluetun.
+		"HEALTH_RESTART_VPN": "off",
 	}
 	for k, v := range s.vpnEnv() {
 		set[k] = v
@@ -497,7 +502,7 @@ func (l *launcher) startVPN(env, names []string, tag string) {
 	cmd.Env, cmd.Stdout, cmd.Stderr = env, os.Stdout, os.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // (what it starts stays in its session: see endSession)
 	say("starting the VPN (gluetun); set from settings.json: %s", strings.Join(names, " "))
-	c := &child{cmd: cmd, done: make(chan struct{}), prog: prog.Digest, pin: pin}
+	c := &child{cmd: cmd, done: make(chan struct{}), prog: prog.Digest, pin: pin, at: time.Now()}
 	if err := cmd.Start(); err != nil {
 		warn("the VPN program could not be started: %v", err)
 		l.mu.Lock()

@@ -86,6 +86,80 @@ func TestRegistryNotAskedRightAfterAPingRoundAViewerStopped(t *testing.T) {
 	}
 }
 
+// The same, with the viewer tuning in in the moment between the loop's look at what plays and the round's own
+// first look: the round stops as it starts, having taken no time at all. The loop looked again only after a
+// round that took over a second, so here the registry was asked on the look from before the round, with the
+// viewer a few milliseconds into a tune. What plays is now looked at again after every round, long or short.
+//
+// Runs in about 8 s, at the same shortened paces as the test above. Nothing in it is a race: the viewer is
+// put on the channel by the round's own first look (roundMayGoOn), before that look is answered.
+func TestRegistryNotAskedWhenAViewerTunesInAsAPingRoundStarts(t *testing.T) {
+	f := newFakeRegistry(t)
+	oldRegs, oldTry := registries, tryProgram
+	defer func() { registries, tryProgram = oldRegs, oldTry }()
+	registries, tryProgram = []registry{f.reg()}, func(string) error { return nil }
+	oldQuiet, oldEvery := quietSpell, watchEvery
+	quietSpell, watchEvery = 4*time.Second, time.Second
+	defer func() { quietSpell, watchEvery = oldQuiet, oldEvery }()
+	play := playingSocket(t)
+	asked := func() int {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.asked["token"] + f.asked["manifest"]
+	}
+	oldPing, oldAllow, oldMay := pingIP, allowPings, roundMayGoOn
+	defer func() { pingIP, allowPings, roundMayGoOn = oldPing, oldAllow, oldMay }()
+	allowPings = func() error { return nil }
+	pingIP = func(ctx context.Context, ip string, count int) ([]time.Duration, int, error) {
+		select { // (a round goes on for its 60 pings unless it is stopped)
+		case <-ctx.Done():
+			return nil, 0, ctx.Err()
+		case <-time.After(10 * time.Second):
+			return []time.Duration{5 * time.Millisecond}, count, nil
+		}
+	}
+	var began, askedBefore atomic.Int64
+	roundMayGoOn = func() bool {
+		if began.CompareAndSwap(0, time.Now().UnixNano()) {
+			askedBefore.Store(int64(asked()))
+			play() // a viewer tunes a channel right after the loop's look, before the round's first one
+		}
+		return nothingPlaying()
+	}
+	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), pickLoaded: true}
+	fakeServers(t, l)
+	l.vpn, l.vpnUp = &child{ever: true}, true
+	go l.watchProgram()
+	defer func() { l.mu.Lock(); l.vpn, l.vpnUp = nil, false; l.mu.Unlock() }() // (the loop then idles)
+	for end := time.Now().Add(60 * time.Second); began.Load() == 0 && time.Now().Before(end); {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if began.Load() == 0 {
+		t.Fatal("no ping round ran after the quiet spell")
+	}
+	if n := askedBefore.Load(); n != 0 {
+		t.Fatalf("the registry was asked %d time(s) before the ping round: the round no longer comes first, and this test shows nothing", n)
+	}
+	halted := func() bool {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return l.probeHalted
+	}
+	for end := time.Now().Add(30 * time.Second); !halted() && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !halted() {
+		t.Fatal("the ping round was not stopped by the viewer")
+	}
+	if took := time.Since(time.Unix(0, began.Load())); took > time.Second {
+		t.Fatalf("the round took %v to stop: this test is about a round that stops as it starts, and shows nothing", took)
+	}
+	time.Sleep(3 * time.Second) // (three more looks of the loop)
+	if n := asked(); n != 0 {
+		t.Errorf("a viewer tuned in as the ping round started, which stopped for it at once, and the registry was then asked %d time(s) through the VPN by the timed update check", n)
+	}
+}
+
 // What the same stale look let through when a newer gluetun was waiting: the update nobody asked for asked
 // the registry and downloaded the whole program through the VPN before it looked at what plays (only the stop
 // of the VPN was looked at again). With something playing it fetches nothing, and is tried again at the next

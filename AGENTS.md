@@ -17,7 +17,14 @@ the VPN. It is a proxy, not a player (rule 19).
    is open; and gluetun's own server-list updater, off by default and only on when the user sets
    `update_hours` (its daily DNS block-list download is off too, `DNS_UPDATE_PERIOD=0`, unless set under
    `vpn.extra`). Every stop, move or update of the VPN checks what plays right before it acts (no
-   answer from the proxy part counts as playing, video still flowing counts as playing).
+   answer from the proxy part counts as playing, video still flowing counts as playing). That includes
+   restarting a dead tunnel: gluetun is told not to do it by itself (`HEALTH_RESTART_VPN=off`; left on,
+   one failed check of its own cut every stream on a tunnel that worked). Coaxial does it (`vpnmend.go`),
+   only once gluetun's health check has failed for 90 s and no video has reached a player for 30 s (a
+   tunnel that has not been up since its program was started: 30 s, and no look at video, since the proxy
+   part runs only once the VPN is up). The hand-off needs gluetun v3.41.0 or newer: an older pinned
+   `gluetun_version` ignores `HEALTH_RESTART_VPN` and still restarts by itself. A `HEALTH_RESTART_VPN`
+   given in the container's own environment (compose) is replaced; `vpn.extra` is where to set it.
 2. **Never hold or delay video in the proxy.** No reserve, no smoothing, no pacing of the opener, no
    steady delivery for recorders, no held tail packet. Anything held is lost when a recorder hangs up on
    the minute, and every reshaping of the provider's bursts tried so far made players worse.
@@ -60,8 +67,12 @@ the VPN. It is a proxy, not a player (rule 19).
 14. **Every wait on a path a player uses is a freeze waiting to happen.** A provider connection can go
     quiet without closing; Coaxial exists to run through a VPN tunnel, where this happens. A player
     that reconnects lands back on the same shared channel, so Coaxial may never sit on a dead
-    connection longer than a player would. On live MPEG-TS that means closing it: `liveQuiet` 20 s
-    between reads (healthy providers pause 15 to 17 s between lumps), after which the channel is closed
+    connection longer than it must. On live MPEG-TS that means closing it: `liveQuiet` 25 s between
+    reads. Not 20 s: healthy providers pause 15 to 17 s between lumps, and a channel that loops files is
+    silent for up to 20 s at each change of file; closed at 20 s, a recorder that does not reconnect
+    lost its recording and players replayed earlier video. The known cost: with a recorder on the
+    channel, a viewer whose player gives up at 20 s is put back on the quiet stream until 25 s. After
+    `liveQuiet` the channel is closed
     for its devices and each player reconnects by itself (rule 19; Coaxial does not ask again in a
     player's place). On HLS, where the relay fetches on a player's request, a playlist or piece that
     sends nothing for 8 s (`pieceWait`) is asked for again at once on a new connection and a half-sent
@@ -284,7 +295,8 @@ Dates are November 2026. "Commit" is in this repository unless the entry says ot
   agents blamed the provider. One read a log filtered for noise, concluded the TV was not on Coaxial at
   all, and built a theory on that. Every fake provider in the tests either sent data or closed; none
   went quiet, so nothing caught it. The owner said throughout that it was our code. He was right.
-- **Fix:** `liveQuiet` (20 s) for live MPEG-TS, with a quiet connection asked again however long it ran;
+- **Fix:** `liveQuiet` for live MPEG-TS (25 s: 20 s cut the silence of up to 20 s a looped channel
+  makes at a change of file, see rule 14), with a quiet connection asked again however long it ran;
   `livePlaylist` and `resumeBody`: 8 s (`pieceWait`), then a new connection, a Range for a half-sent
   piece, and no re-open of the channel for a quiet reload. Tests: `quiet_connection_test.go` (four
   fail on the old code; a normal 17 s provider pause is still left alone).
