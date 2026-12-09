@@ -475,6 +475,9 @@ func (f *front) serve(c *counted, r *http.Request) {
 		live(c, r, rt, "/"+f.mode)
 	case playlistRe.MatchString(p): // HLS playlists and live channels' folders
 		c.kind = "hls"
+		if f.mode == "ts" && f.liveHLS.MatchString(p) {
+			noteHLSAsk(f, rt.client, rt.uri)
+		}
 		failed(c, playlistRequest(c, r, rt))
 	case r.Method == "HEAD" && (low == "/player_api.php" || low == "/panel_api.php" || low == "/xmltv.php"):
 		// (a HEAD is passed on as a HEAD, login swapped: nothing is downloaded to answer it)

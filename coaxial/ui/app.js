@@ -378,6 +378,15 @@
       setText($('.pn-text', el), p.names ? p.names + ' channel names' + (p.names_at ? ', fetched ' + when(p.names_at) : '') : 'Channel names not fetched yet');
     });
 
+    // Players asking for HLS on their own (a provider set to MPEG-TS): one line each, newest first
+    var asks = d.hls_asks || [], hb = $('#hls-asks');
+    hb.hidden = !asks.length;
+    hb.replaceChildren.apply(hb, asks.map(function (a) {
+      var ch = a.channel_name ? a.channel_name + ' (' + a.channel_id + ')' : 'channel ' + a.channel_id;
+      return h('p', null, h('b', null, a.device + ' is asking for HLS'),
+        ' (' + ch + (a.provider ? ' on ' + a.provider : '') + ', last asked ' + when(a.at) + '). Coaxial serves this provider as MPEG-TS: set this player to MPEG-TS.');
+    }));
+
     // Playing (left out in SOCKS5 mode: a plain proxy through the VPN, nothing to list)
     $('#playing-head').hidden = !!socks;
     $('#playing-card').hidden = !!socks;

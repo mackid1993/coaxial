@@ -13,6 +13,11 @@
 > rework it however you like under its MIT license, but the developer will not be maintaining it regularly from here on.
 -->
 
+> [!IMPORTANT]
+> **HLS support was removed for stability.** Coaxial takes your providers' MPEG-TS and passes it on as it comes. Set
+> your players to MPEG-TS. HLS is passed along only where a provider has nothing else, and a player that asks for HLS
+> on its own is named on the status page so you can switch it. See [Use MPEG-TS](#use-mpeg-ts-hls-is-unsupported).
+
 Coaxial puts your IPTV providers behind a VPN without installing anything on your devices. It is one container that
 runs the VPN ([gluetun](https://github.com/qdm12/gluetun)) for you, downloaded from gluetun's own registry when the
 container first starts: one image, one folder, one settings file. Your players log
@@ -70,7 +75,8 @@ use it anyway, expect this:
 - Each device downloads the video pieces for itself. Only the session at the provider is shared.
 - A recorder or player that asks an HLS provider for MPEG-TS gets it a few seconds at a time, as each piece arrives.
 - Keep all the devices on a provider in the format it is set to. A player that asks a MPEG-TS provider for HLS is
-  passed straight to the provider's own HLS, as a connection of its own.
+  passed straight to the provider's own HLS, as a connection of its own, and the status page names it in a red
+  banner for a day after its last such ask: set that player to MPEG-TS.
 
 The settings page asks before it switches a provider to HLS and says the same.
 

@@ -220,7 +220,8 @@ func statusData() map[string]any {
 		a, b := playing[i].(map[string]any), playing[j].(map[string]any)
 		return a["device"].(string)+a["channel_id"].(string) < b["device"].(string)+b["channel_id"].(string)
 	})
-	out := map[string]any{"providers": provs, "playing": playing, "city": "", "country": "", "ip": "", "network": "", "ping_ms": 0}
+	asks := statusDataAsks()
+	out := map[string]any{"providers": provs, "playing": playing, "hls_asks": asks, "city": "", "country": "", "ip": "", "network": "", "ping_ms": 0}
 	if k := keptValues["where"]; k != nil && k.value != nil {
 		out["city"], out["country"] = pyStr(orEmpty(field(k.value, "city"))), pyStr(orEmpty(field(k.value, "country")))
 		out["ip"] = pyStr(orEmpty(field(k.value, "ip")))
@@ -271,6 +272,69 @@ func filmSent(who string, n int64) {
 }
 
 var films = map[string]*film{}
+
+// hlsAsks: players that asked a provider set to MPEG-TS for a live channel as HLS on their own, by address (mu).
+// A player Coaxial sent to a channel's HLS because the provider answers that channel with HLS (tsIsHLS) is not
+// one of them. The status page shows each one in a banner for a day after its last such ask: the player is set
+// to the wrong format, and saying so beats a channel that plays badly with nobody knowing why.
+type hlsAsk struct {
+	channel, port string
+	at            float64   // mono() of the last ask
+	wall          time.Time // the same, for the page
+}
+
+var hlsAsks = map[string]*hlsAsk{}
+
+const hlsAskKept = 24 * 3600.0
+
+// noteHLSAsk: device who asked provider f for the live channel at uri (…/<n>.m3u8) as HLS.
+func noteHLSAsk(f *front, who, uri string) {
+	if isLoop(who) {
+		return
+	}
+	u, _, _ := strings.Cut(uri, "?")
+	key, id := channelKey("/ts", f.base, strings.TrimSuffix(u, ".m3u8")), channelID(strings.TrimSuffix(u, ".m3u8"))
+	mu.Lock()
+	if tsIsHLS[key] { // (sent there by Coaxial: the provider answers this channel with HLS)
+		mu.Unlock()
+		return
+	}
+	a := hlsAsks[who]
+	tell := a == nil || a.channel != id || mono()-a.at >= 600
+	hlsAsks[who] = &hlsAsk{channel: id, port: f.port, at: mono(), wall: time.Now()}
+	mu.Unlock()
+	if tell {
+		lg.Warn().Str("device", who).Str("channel", id).Str("provider", f.name).
+			Msgf("%s asked for channel %s as HLS; this provider is set to MPEG-TS, so set that player to MPEG-TS", who, id)
+	}
+}
+
+// statusDataAsks: the players named in the status answer's hls_asks, newest first; one a day past its last ask is
+// forgotten (mu held).
+func statusDataAsks() []any {
+	now := mono()
+	nameOf := map[string]string{}
+	for port, f := range fronts {
+		nameOf[port] = f.name
+	}
+	asks := []any{}
+	for who, a := range hlsAsks {
+		if now-a.at > hlsAskKept {
+			delete(hlsAsks, who)
+			continue
+		}
+		name := ""
+		if n := channelNames[a.port]; n != nil {
+			name = n.names[a.channel]
+		}
+		asks = append(asks, map[string]any{"device": who, "channel_id": a.channel, "channel_name": name, "provider": nameOf[a.port],
+			"at": a.wall.UTC().Format(time.RFC3339)})
+	}
+	sort.Slice(asks, func(i, j int) bool {
+		return asks[i].(map[string]any)["at"].(string) > asks[j].(map[string]any)["at"].(string)
+	})
+	return asks
+}
 
 // watching notes a film answer to who; the function it returns notes its end.
 func watching(who string) func() {
