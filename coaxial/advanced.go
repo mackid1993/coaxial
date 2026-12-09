@@ -289,6 +289,7 @@ type conn struct {
 	who   map[string]bool // the devices on it (none: nobody is, it is on its way out)
 	since float64
 	idle  bool    // an HLS session nobody asked for in a while
+	live  bool    // a live channel's HLS session (not a catch-up's or a film's complete playlist)
 	cutAt float64 // cut to make room, not closed yet
 	end   func()  // cuts it (mu held)
 	kept  *hold   // the place kept for a redirect's follow-up, when it is that
@@ -337,6 +338,7 @@ func (f *front) conns() []*conn {
 			}
 		}
 		if s.what.kind == "ch" && !direct {
+			c.live = true
 			live[s.what.item] = c
 		}
 		out = append(out, c)
@@ -520,7 +522,9 @@ func (f *front) decide(who string, w what, follow bool, now float64) (verdict, s
 			case !same(c.w, w):
 			case c.cutAt > 0:
 				wait = wait || now-c.cutAt < grace
-			case mine(c): // the same device again (rewinding, seeking): its old connection makes room
+			// the same device again (rewinding, seeking): its old connection makes room. So does a live HLS session
+			// nobody has asked for in a while (its player is gone), as it does at the connection limit below.
+			case mine(c) || c.idle && c.live:
 				c.end()
 				claims[k] = claim{who, now}
 				wait = true

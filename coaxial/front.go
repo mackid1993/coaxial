@@ -475,6 +475,17 @@ func (f *front) serve(c *counted, r *http.Request) {
 		live(c, r, rt, "/"+f.mode)
 	case playlistRe.MatchString(p): // HLS playlists and live channels' folders
 		c.kind = "hls"
+		// A live channel's own HLS address asked about, not for (HEAD), or with any other method: answered here,
+		// as for its MPEG-TS address (see live). Asking the provider would open the channel there.
+		if r.Method != "GET" && f.liveHLS.MatchString(p) {
+			if r.Method != "HEAD" {
+				answer(c, 400, "", "")
+				return
+			}
+			c.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			c.WriteHeader(200)
+			return
+		}
 		if f.mode == "ts" && f.liveHLS.MatchString(p) {
 			noteHLSAsk(f, rt.client, rt.uri)
 		}
