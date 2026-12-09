@@ -81,3 +81,41 @@ jobs:
                     { for (i = 1; i <= n; i++) if (f[i] == "coaxial/" $1 && $2 + 0 >= a[i] && $2 + 0 <= b[i]) { hit++; print "  " $1 ":" $2 " is named in the test output above, and this push changed that line." } }
               END   { if (!hit) print "  No line named in the test output is one this push changed." }'
           fi
+
+  # The native builds (go build -tags native: Coaxial without Docker, coaxial/native.go). Their code is left out of
+  # the slices above, which build the Docker image's program; it is tested here, beside them, on Linux and on a
+  # Mac: its own tests, then the end-to-end check (a real WireGuard tunnel to a stand-in VPN server and provider,
+  # no VPN account: internal/nativee2e). The server lists are fetched from gluetun's published data first.
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    name: native (${{ matrix.os == 'macos-latest' && 'macOS' || 'Linux' }})
+    defaults:
+      run:
+        working-directory: coaxial
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: coaxial/go.mod
+          cache-dependency-path: coaxial/go.sum
+
+      - name: Fetch the VPN services' server lists
+        run: go run ./internal/fetchservers nativeservers
+
+      - name: Build
+        run: CGO_ENABLED=0 go build -tags native -o "$RUNNER_TEMP/coaxial" .
+
+      # (Linux only: the package's other tests are Linux-only, and go test compiles every one of them)
+      - name: The native build's own tests
+        if: runner.os == 'Linux'
+        run: CGO_ENABLED=0 go test -tags native -count=1 -v -run '^TestNative' .
+
+      - name: End to end through a real tunnel
+        run: go run ./internal/nativee2e "$RUNNER_TEMP/coaxial"
