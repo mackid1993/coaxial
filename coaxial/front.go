@@ -482,6 +482,9 @@ func (f *front) serve(c *counted, r *http.Request) {
 				answer(c, 400, "", "")
 				return
 			}
+			if r.Header.Get("Origin") != "" { // (a player in a web page: as on the redirect its GET gets, see sendOn)
+				c.Header().Set("Access-Control-Allow-Origin", "*")
+			}
 			c.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 			c.WriteHeader(200)
 			return

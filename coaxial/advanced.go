@@ -290,6 +290,7 @@ type conn struct {
 	since float64
 	idle  bool    // an HLS session nobody asked for in a while
 	live  bool    // a live channel's HLS session (not a catch-up's or a film's complete playlist)
+	left  bool    // ...that was asked for and never played on: nobody asked for it past its first idle time
 	cutAt float64 // cut to make room, not closed yet
 	end   func()  // cuts it (mu held)
 	kept  *hold   // the place kept for a redirect's follow-up, when it is that
@@ -339,6 +340,9 @@ func (f *front) conns() []*conn {
 		}
 		if s.what.kind == "ch" && !direct {
 			c.live = true
+			// (a player that plays reloads its playlist for longer than this; one that is quiet later on has
+			// paused, or waits on its network or the provider, and is still on the channel)
+			c.left = s.used-s.opened <= s.idle()
 			live[s.what.item] = c
 		}
 		out = append(out, c)
@@ -523,8 +527,8 @@ func (f *front) decide(who string, w what, follow bool, now float64) (verdict, s
 			case c.cutAt > 0:
 				wait = wait || now-c.cutAt < grace
 			// the same device again (rewinding, seeking): its old connection makes room. So does a live HLS session
-			// nobody has asked for in a while (its player is gone), as it does at the connection limit below.
-			case mine(c) || c.idle && c.live:
+			// that was asked for and never played on (a stray playlist request), once it is idle.
+			case mine(c) || c.idle && c.live && c.left:
 				c.end()
 				claims[k] = claim{who, now}
 				wait = true
@@ -589,7 +593,8 @@ func (f *front) taken(who string, w what) bool {
 	mu.Lock()
 	defer mu.Unlock()
 	for _, c := range f.conns() {
-		if same(c.w, w) && c.cutAt == 0 && !(len(c.who) == 0 || len(c.who) == 1 && c.who[who]) {
+		// (a session its GET would let go of, see decide, does not refuse its HEAD)
+		if same(c.w, w) && c.cutAt == 0 && !(c.idle && c.live && c.left) && !(len(c.who) == 0 || len(c.who) == 1 && c.who[who]) {
 			return true
 		}
 	}
