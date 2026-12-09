@@ -376,6 +376,15 @@ func (f *front) conns() []*conn {
 			if h.cut != nil {
 				h.cut()
 			}
+			for o := range holds { // (the same device's reads that joined this one, see admit: they go with it)
+				if o != h && o.shared && o.f == h.f && o.key == "" && h.key == "" && h.addr != "" && o.addr == h.addr &&
+					o.who == h.who && o.until == 0 && o.cutAt == 0 {
+					o.cutAt = h.cutAt
+					if o.cut != nil {
+						o.cut()
+					}
+				}
+			}
 		}
 		if h.until > 0 {
 			c.kept, c.end = h, func() { delete(holds, h) }
@@ -566,6 +575,21 @@ func (f *front) decide(who string, w what, follow bool, now float64) (verdict, s
 		}
 	}
 	return admitNow, ""
+}
+
+// taken: with one_per_channel on, channel w is open at the provider for a device other than who.
+func (f *front) taken(who string, w what) bool {
+	if !f.oneChannel {
+		return false
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, c := range f.conns() {
+		if same(c.w, w) && c.cutAt == 0 && !(len(c.who) == 0 || len(c.who) == 1 && c.who[who]) {
+			return true
+		}
+	}
+	return false
 }
 
 // claim: a channel or an item whose device's connection was cut to make room for that device's new one: no

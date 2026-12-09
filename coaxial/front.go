@@ -560,6 +560,11 @@ func (f *front) serve(c *counted, r *http.Request) {
 func (f *front) stream(c *counted, r *http.Request, w what, follow bool, target, scheme, hostport string, guard bool) {
 	who := whoIs(r)
 	if w.kind == "" || r.Method != "GET" || isLoop(who) {
+		// (asked about, not for: a HEAD is still an ask of that channel at the provider, see live)
+		if w.kind == "ch" && !isLoop(who) && f.taken(who, w) {
+			failed(c, f.refusal(who, w, "channel"))
+			return
+		}
 		f.forward(c, r, target, scheme, hostport, 60, guard)
 		return
 	}
