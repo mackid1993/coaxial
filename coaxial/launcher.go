@@ -233,6 +233,10 @@ func (l *launcher) gluetunEnv(s *settings) (env []string, key string, names []st
 		// can settle on one some part of the path will not carry; a full-size packet lost at the start of a
 		// channel's opening burst stalls it until it is sent again. Set WIREGUARD_MTU under vpn.extra to change it.
 		"WIREGUARD_MTU": "1320",
+		// gluetun downloads its DNS block lists through the tunnel every DNS_UPDATE_PERIOD (24h in its image),
+		// whatever plays (rule 1). Off: the lists are fetched when gluetun starts its name server, and no more.
+		// Set DNS_UPDATE_PERIOD under vpn.extra to have them updated on a timer.
+		"DNS_UPDATE_PERIOD": "0",
 	}
 	for k, v := range s.vpnEnv() {
 		set[k] = v

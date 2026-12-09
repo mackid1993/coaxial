@@ -629,6 +629,13 @@ func (s *settings) forProxy() []byte {
 	c := *s
 	c.VPN = vpnSettings{}
 	c.UI.LogLevel = ""
+	// An advanced number left out of the file and its default are the same setting, and the page writes the
+	// default (view): compared as written, the first save from the page on a file it had not written before
+	// started the proxy part again, and cut every stream, with nothing changed.
+	c.Providers = append([]provider(nil), s.Providers...)
+	for i := range c.Providers {
+		c.Providers[i].Advanced = c.Providers[i].Advanced.view()
+	}
 	data, _ := json.Marshal(&c)
 	return data
 }

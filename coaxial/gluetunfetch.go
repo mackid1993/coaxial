@@ -1062,6 +1062,9 @@ func (l *launcher) autoUpdate() {
 	if testing { // (never under a VPN test: it is tried again at the next look)
 		return
 	}
+	if someonePlaying() { // (rule 1: the registry is asked and the program downloaded through the VPN; tried again at the next quiet spell)
+		return
+	}
 	bin := binDir(l.dir)
 	l.mu.Lock()
 	want, had := l.updDigest, l.prog.Digest
@@ -1187,13 +1190,16 @@ func (l *launcher) programUpdate() map[string]any {
 	return out
 }
 
+// watchEvery: how often watchProgram looks (a variable for the tests).
+var watchEvery = 20 * time.Second
+
 func (l *launcher) watchProgram() {
-	time.Sleep(20 * time.Second)
+	time.Sleep(watchEvery)
 	var asked, quietSince, downSince time.Time
 	keptNoted := false // (said once per spell: the choice kept while video still went through)
 	bin := binDir(l.dir)
 	good := connected(bin)
-	for ; ; time.Sleep(20 * time.Second) {
+	for ; ; time.Sleep(watchEvery) {
 		l.mu.Lock()
 		up, trying, works := l.vpnUp, l.pickBusy, "" // works: the build the VPN is connected with
 		if up && l.vpn != nil && l.vpn.ever {
@@ -1248,7 +1254,14 @@ func (l *launcher) watchProgram() {
 		if !playing && !quietSince.IsZero() {
 			quiet = time.Since(quietSince)
 		}
+		began := time.Now()
 		l.probeTick(quiet)
+		if !playing && time.Since(began) > time.Second {
+			// A ping round or a server move took a while (a round is about 24 s): what plays is looked at
+			// again. A viewer who tuned in meanwhile stopped the round, and was then met by the registry
+			// look-up below, made on the look taken before the round (rule 1).
+			playing = !nothingPlaying()
+		}
 		if playing {
 			quietSince = time.Time{}
 			continue

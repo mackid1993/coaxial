@@ -15,7 +15,8 @@ the VPN. It is a proxy, not a player (rule 19).
    spinners that stopped the moment the work was removed. Two things do run while something plays,
    by design and small: the status page's exit-address look-up and its VPN pings, only while the page
    is open; and gluetun's own server-list updater, off by default and only on when the user sets
-   `update_hours`. Every stop, move or update of the VPN checks what plays right before it acts (no
+   `update_hours` (its daily DNS block-list download is off too, `DNS_UPDATE_PERIOD=0`, unless set under
+   `vpn.extra`). Every stop, move or update of the VPN checks what plays right before it acts (no
    answer from the proxy part counts as playing, video still flowing counts as playing).
 2. **Never hold or delay video in the proxy.** No reserve, no smoothing, no pacing of the opener, no
    steady delivery for recorders, no held tail packet. Anything held is lost when a recorder hangs up on
