@@ -56,9 +56,12 @@ const (
 	startWait     = 60               // seconds a reader waits for a channel's first video
 	// liveQuiet: seconds a live channel's provider connection may send nothing before the channel is closed and
 	// its readers let go (tsSource). Above the longest pause providers make on a healthy live stream (6 to 12 s
-	// lumps, 15 to 17 s at peak load, see gapWarn), and no longer than a player's own wait for bytes: a
-	// connection that went quiet without closing (through a VPN tunnel that can happen) would otherwise hold
-	// every reader on the channel, and a player that asked again would be put back on the same quiet stream.
+	// lumps, 15 to 17 s at peak load, see gapWarn) and above the silence of up to 20 s a channel that loops
+	// files makes at each change of file: closed at 20 s, a recorder that does not reconnect lost its
+	// recording there, and players that asked again replayed earlier video. Without it a connection that went
+	// quiet without closing (through a VPN tunnel that can happen) would hold every reader on the channel.
+	// The known cost: with a recorder on the channel, a viewer whose player gives up at 20 s and asks again
+	// is put back on the quiet stream until 25 s.
 	liveQuiet = 25
 )
 
@@ -709,6 +712,11 @@ func (ch *channel) feed(data []byte) {
 	if speed, ok := ch.speed(now); ok {
 		keep = min(max(ringMin, int(speed*keepSeconds)), ringMax)
 		slow = min(max(behind, int(speed*behindVideo)), farBehind)
+	} else {
+		// No rate yet (a channel's first seconds): the provider's opening burst is kept whole, up to ringMax, for
+		// the player that hangs up and asks again in its tune. Trimmed to ringMin, that player got the last 12 MB
+		// of a burst of 20 MB on a channel of 12 Mbit/s: 8 s of video where the reader who opened it had 14.
+		keep = ringMax
 	}
 	for ch.kept-len(ch.ring[0].data) >= keep {
 		ch.kept -= len(ch.ring[0].data)
@@ -808,12 +816,27 @@ func (ch *channel) join(first bool) *reader {
 				break
 			}
 		}
-		var head []byte // only the beginning is copied, to find where a decoder can start
-		n := 0
-		for ; n < len(take) && len(head) < 2<<20; n++ {
-			head = append(head, take[n]...)
+		// Only the beginning is copied, to find where a decoder can start: 2 MB of it, and where that holds no
+		// keyframe (a channel of a high rate, or one with keyframes far apart) 8 MB, then 32 MB.
+		var head []byte
+		n, at := 0, 0
+		for limit := 2 << 20; ; limit *= 4 {
+			need, m := len(head), n // (sized once a round: grown by append, a 32 MB search allocated 190 MB under mu)
+			for ; m < len(take) && need < limit; m++ {
+				need += len(take[m])
+			}
+			if cap(head) < need {
+				head = append(make([]byte, 0, need), head...)
+			}
+			for ; n < m; n++ {
+				head = append(head, take[n]...)
+			}
+			var found bool
+			if at, found = keyFound(head); found || n == len(take) || limit >= 32<<20 {
+				break
+			}
 		}
-		rd.push(head[keyStart(head):])
+		rd.push(head[at:])
 		for _, d := range take[n:] {
 			rd.push(d)
 		}
@@ -839,7 +862,19 @@ func (ch *channel) leave(rd *reader) { // (mu held)
 		return
 	}
 	now, op := mono(), lastOpen[lineOf(ch.provider, ch.owner)]
-	tuning := !ch.hasBorn || now-ch.born < 5     // a player tunes in a channel's first seconds
+	tuning := now-ch.born < 5 // a player tunes in a channel's first seconds
+	if !ch.hasBorn {
+		// No video yet. A connection the provider has not answered yet (hdr is set when its answer to the
+		// stream comes, tsSource) is kept for the player that asks again, however long ago it was asked for:
+		// before the answer, slow and dead cannot be told apart, and a provider that answers after 10 s must
+		// still play for a player that waits 8 s and asks again (one provider connection, video at 10 s). A
+		// connection that was answered and has sent no video more than 5 s after it was asked for is given
+		// up: the player that hung up gets a new one when it asks again, as it would straight at the
+		// provider. (Kept, its next ask was put back on the same connection and waited there until that was
+		// closed: 504.) A channel read from its HLS (hlsSource) has no such connection and never sets hdr:
+		// it is kept as before.
+		tuning = now-ch.asked < 5 || ch.hdr == nil
+	}
 	moved := now-op.at < 1.0 && op.key != ch.key // it has just gone to another channel
 	if !tuning || moved {
 		ch.drop()

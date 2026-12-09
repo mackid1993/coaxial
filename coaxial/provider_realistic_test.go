@@ -43,8 +43,13 @@ const rpGOP = 1.5 // seconds between keyframes
 
 // rpBuild: seconds of video whose clock starts at clock (seconds); per: packets of video per frame.
 func rpBuild(seconds int, clock float64, per int) *rpFeed {
+	return rpBuildEvery(seconds, clock, per, rpGOP)
+}
+
+// rpBuildEvery: rpBuild with a keyframe every `every` seconds (some channels send one only every 10 s).
+func rpBuildEvery(seconds int, clock float64, per int, every float64) *rpFeed {
 	const fps = 50
-	gop := int(rpGOP * fps)
+	gop := int(every * fps)
 	pat := leadTable(0, []byte{0x00, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xf0, 0x00})
 	pmt := leadTable(0x1000, []byte{0x02, 0xb0, 23, 0, 1, 0xc1, 0, 0, 0xe1, 0x00, 0xf0, 0,
 		0x1b, 0xe1, 0x00, 0xf0, 0, 0x0f, 0xe1, 0x01, 0xf0, 0})
