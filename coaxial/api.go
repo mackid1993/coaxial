@@ -113,16 +113,19 @@ func insideStatus(w http.ResponseWriter, r *http.Request) {
 // statusData: the same facts the status page shows. Nothing here waits long: what is not known yet is
 // asked for in the background and is there the next time.
 func statusData() map[string]any {
-	// The exit address and the ping are shown at all times, playing or not: they are how a user sees that the
-	// VPN is the way out and how it is doing. Neither goes to a provider: one look-up of the address every 5
-	// minutes, three small packets every 30 s, and only while the page is open.
+	// The exit address and the ping, while the page is open: one look-up of the address every 5 minutes, three
+	// small packets every 30 s. The address look-up is one small web request and runs playing or not, so the
+	// page always says where the VPN comes out (a start while something played left it blank). The ping waits
+	// until nothing plays or records (rule 1): the page shows the last one.
 	go whereAmI()
-	go kept("ping", 30, func(context.Context) (any, error) {
-		if ms, ok := vpnPing(); ok {
-			return ms, nil
-		}
-		return nil, errors.New("no answer")
-	})
+	if len(playingNow()) == 0 {
+		go kept("ping", 30, func(context.Context) (any, error) {
+			if ms, ok := vpnPing(); ok {
+				return ms, nil
+			}
+			return nil, errors.New("no answer")
+		})
+	}
 	var ports []string
 	mu.Lock()
 	for port := range fronts {
@@ -172,7 +175,14 @@ func statusData() map[string]any {
 		if !up && open > 0 && (a == nil || a["answer"] != 200) {
 			up = true
 		}
-		provs = append(provs, map[string]any{"name": f.name, "port": atoi(port), "up": up, "live_tv": f.mode, "channels_open": open,
+		// A provider answering what goes through it (a movie or an episode, a catch-up, the apps' own
+		// requests) is up too, with no account read: that read waits while anything plays, on any provider.
+		if !up && (a == nil || a["answer"] != 200) && serving(f.name) {
+			up = true
+		}
+		// (never read, and nothing heard from it: not checked yet, which is not down)
+		unchecked := !up && a == nil
+		provs = append(provs, map[string]any{"name": f.name, "port": atoi(port), "up": up, "unchecked": unchecked, "live_tv": f.mode, "channels_open": open,
 			"connections_missing": f.bought == 0, // (no number typed in: the limit is not kept, the page says so)
 			"names":               namesCount(port), "names_at": namesAt(port)})
 	}
@@ -193,6 +203,18 @@ func statusData() map[string]any {
 		if now-h.last <= h.keep() {
 			row(h.who, h.id, h.port, h.format(), h.last-h.first, h.bytes)
 		}
+	}
+	for who, fl := range films { // movies and episodes, while they play and a minute after (see playingNow)
+		if fl.item == "" || fl.open <= 0 && now-fl.last > 60 {
+			continue
+		}
+		kind, id, _ := strings.Cut(fl.item, "/")
+		label := "Movie"
+		if kind == "series" {
+			label = "Episode"
+		}
+		playing = append(playing, map[string]any{"device": who, "channel_id": id, "channel_name": label, "provider": nameOf[fl.port],
+			"format": "VOD", "seconds": int64(math.Max(0, now-fl.first)), "mb_sent": math.Round(float64(fl.bytes)/1048576*10) / 10})
 	}
 	sort.Slice(playing, func(i, j int) bool {
 		a, b := playing[i].(map[string]any), playing[j].(map[string]any)
@@ -215,8 +237,37 @@ func statusData() map[string]any {
 // films: devices sent a film, an episode or catch-up through the pass-through: how many such answers are under
 // way, and when the last one ended. A player often asks for a film in parts, one after another.
 type film struct {
-	open int
-	last float64
+	open  int
+	last  float64
+	item  string  // the movie or episode last asked for ("movie/123", "series/456"); "" when not known
+	port  string  // its provider's port
+	first float64 // when that one was first asked for
+	bytes int64   // sent of it so far
+}
+
+// filmAsked notes the movie or episode (item, from classify) device who asked for on the provider at port. (A
+// player asks for one in many parts; another item starts the count again.)
+func filmAsked(who, port, item string) {
+	mu.Lock()
+	defer mu.Unlock()
+	f := films[who]
+	if f == nil {
+		f = &film{}
+		films[who] = f
+	}
+	if f.item != item || f.port != port {
+		f.item, f.port, f.first, f.bytes = item, port, mono(), 0
+	}
+	// (not f.last: only video sent counts as playing, see watching; a film refused with a 404 does not)
+}
+
+// filmSent adds n bytes sent of device who's film.
+func filmSent(who string, n int64) {
+	mu.Lock()
+	defer mu.Unlock()
+	if f := films[who]; f != nil && f.item != "" {
+		f.bytes += n
+	}
 }
 
 var films = map[string]*film{}
@@ -264,6 +315,13 @@ func playingNow() []any {
 	for who, f := range films {
 		if f.open > 0 || now-f.last <= 60 {
 			out = append(out, map[string]any{"device": who})
+			if f.port != "" {
+				lastPlayedOn[f.port] = now
+			} else { // (a film of a provider not known: every provider counts as playing)
+				for port := range fronts {
+					lastPlayedOn[port] = now
+				}
+			}
 		} else {
 			delete(films, who)
 		}
@@ -271,11 +329,13 @@ func playingNow() []any {
 	for _, c := range channels {
 		for rd := range c.readers {
 			out = append(out, map[string]any{"device": rd.who})
+			lastPlayedOn[rd.port] = now
 		}
 	}
 	for _, h := range hlsRows {
 		if now-h.last <= h.keep() {
 			out = append(out, map[string]any{"device": h.who})
+			lastPlayedOn[h.port] = now
 		}
 	}
 	if vtStreaming.Load() { // (the Test VPN page reading a channel: playing, for the launcher's timed work)
@@ -290,6 +350,11 @@ func playingNow() []any {
 // lastPlayed: when something was last seen playing or recording (mu; 0: not since this start). The launcher
 // looks every 20 s, the open page every 2 s.
 var lastPlayed float64
+
+// lastPlayedOn: per provider (by port), when something of it was last seen playing (mu). A provider's account is
+// read only once nothing of that provider has played for quietSpell: a login to one provider does not touch a
+// stream from another, and a provider nobody watches was shown down for as long as another one played.
+var lastPlayedOn = map[string]float64{}
 
 func orEmpty(v any) any {
 	if v == nil {

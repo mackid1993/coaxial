@@ -120,7 +120,7 @@ func TestSocksWatchLoopWaitsForAQuietSpellOfTraffic(t *testing.T) {
 	})
 	l := vrPicker(t, true) // (on the best server: nothing to move to)
 	l.vpn, l.vpnUp = &child{ever: true}, true
-	l.probeAt, l.probeInUseAt = time.Now().Add(-2*time.Hour), time.Now().Add(-2*time.Hour) // (a round is due)
+	l.probeAt, l.probeInUseAt = time.Now().Add(-4*time.Hour), time.Now().Add(-4*time.Hour) // (a round is due)
 	asked := func() int {
 		f.mu.Lock()
 		defer f.mu.Unlock()

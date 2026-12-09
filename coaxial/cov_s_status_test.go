@@ -271,6 +271,7 @@ func TestCovSProviderAPIRefusalsAndSecondTry(t *testing.T) {
 // the wait the next good answer replaces it; an answer that is not JSON counts as a failure.
 func TestCovSAccountFailuresBackOff(t *testing.T) {
 	cvsWorld(t)
+	longQuiet(t)
 	const at = "18803"
 	var hits atomic.Int32
 	var mode atomic.Value

@@ -22,14 +22,14 @@ func TestPingRoundWaitsForAQuietSpell(t *testing.T) {
 	fakeServers(t, l)
 	l.pick = picked{Key: pickKey(l.set.vpnEnv()), Env: "SERVER_NAMES=NY#1", Name: "NY#1"} // (on the best one: nothing to move to)
 
-	// The first round after a start runs at once, so the page's table is never empty for long; only that one.
+	// The first round after a start waits too while anything plays (rule 1). (Here no proxy part answers what
+	// plays, which counts as playing.)
 	l.probeTick(0)
-	if pings.Load() == 0 {
-		t.Errorf("the first round after a start did not run")
+	if n := pings.Load(); n != 0 {
+		t.Errorf("the first round after a start pinged %d servers while something may be playing", n)
 	}
-	pings.Store(0)
 	l.mu.Lock()
-	l.probeAt = time.Now().Add(-2 * time.Hour) // (a round is due again)
+	l.probeAt, l.probeInUseAt = time.Now().Add(-4*time.Hour), time.Now().Add(-4*time.Hour) // (a round is due again)
 	l.mu.Unlock()
 	l.probeTick(30 * time.Second)
 	if n := pings.Load(); n != 0 {

@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	probeEvery    = time.Hour              // every server that fits is pinged this often (only while nothing plays)
-	probeInUse    = time.Hour              // (the server in use is pinged in that same round; no rounds in between)
+	probeEvery    = 3 * time.Hour          // every server that fits is pinged this often (only while nothing plays)
+	probeInUse    = 3 * time.Hour          // (the server in use is pinged in that same round; no rounds in between)
 	probeCount    = 60                     // pings to each server per round: enough to see loss of a few percent (a round takes about 24 s)
 	probeInUseN   = 20                     // ...and to the one in use, in between
 	probeGap      = 350 * time.Millisecond // between two pings to one server (Proton and NordVPN drop pings sent faster than about 4 a second, which would read as loss)
@@ -33,7 +33,7 @@ const (
 	probeWait     = 3 * time.Second        // a round ends after this, answered or not
 	probeMark     = 0xca6c                 // gluetun's mark for the VPN's own packets: they leave outside the tunnel
 	probeFloorFor = 24 * time.Hour         // a server's lowest ping over this long is taken as its distance
-	probeIdle     = 5 * time.Minute        // nothing playing for this long before the VPN is moved by itself (as long as quietSpell)
+	probeIdle     = 10 * time.Minute       // nothing playing for this long before the VPN is moved by itself (as long as quietSpell)
 	probeCloser   = 15.0                   // ms: a server that answers this much sooner, two rounds running, is better
 	probeBadLoss  = 5.0                    // percent of pings lost, two rounds running: the server is bad
 	probeSkipFor  = time.Hour              // a server that would not connect is left out this long
@@ -162,6 +162,27 @@ func (l *launcher) probeServers(cands []candidate, count int) []probeResult {
 	slots := make(chan struct{}, probeParallel)
 	ctx, cancel := context.WithTimeout(context.Background(), probeWait+time.Duration(count)*probeGap+5*time.Second)
 	defer cancel()
+	l.mu.Lock()
+	quiet := l.probeQuiet
+	l.probeHalted = false
+	l.mu.Unlock()
+	if quiet { // (a round nobody asked for: rule 1, it gives way the moment anything starts to play)
+		go func() {
+			for ctx.Err() == nil {
+				if !roundMayGoOn() {
+					l.mu.Lock()
+					l.probeHalted = true
+					l.mu.Unlock()
+					cancel()
+					return
+				}
+				select {
+				case <-ctx.Done():
+				case <-time.After(roundCheck):
+				}
+			}
+		}()
+	}
 	for i, c := range cands {
 		for _, ip := range probeIPs(c) {
 			wg.Add(1)
@@ -184,6 +205,9 @@ func (l *launcher) probeServers(cands []candidate, count int) []probeResult {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.probeHalted { // cut short: its unanswered pings are not loss, so nothing of it is kept
+		return nil
+	}
 	if l.probeFloor == nil {
 		l.probeFloor, l.probeLossy = map[string]probeFloor{}, map[string]bool{}
 	}
@@ -236,6 +260,11 @@ type probeFloor struct {
 	ms float64
 	at time.Time
 }
+
+// roundMayGoOn: an unasked ping round may go on (nothing plays); checked every roundCheck while it runs.
+var roundMayGoOn = nothingPlaying
+
+var roundCheck = time.Second
 
 // probeRound pings every server that fits the settings (all, or only the one in use) and works out whether
 // another one is clearly better than the one in use. Called by watchProgram, and from the page's button.
@@ -303,6 +332,14 @@ func (l *launcher) probeRound(all bool) {
 	}
 	began := time.Now()
 	got := l.probeServers(cands, count)
+	l.mu.Lock()
+	halted := l.probeHalted
+	l.mu.Unlock()
+	if halted {
+		lg.Info().Int("servers", len(cands)).Int64("ms", time.Since(began).Milliseconds()).
+			Msg("background: VPN server ping round stopped: something started to play (it runs again after a quiet spell)")
+		return
+	}
 	{
 		answered := 0
 		for _, p := range got {
@@ -462,14 +499,19 @@ func (l *launcher) probeTick(quiet time.Duration) {
 	if s == nil {
 		return
 	}
-	// Nothing is pinged while anything plays or records, nor until nothing has played for quietSpell: the network
-	// is left to the streams, and to a viewer on its way back. The page's button still runs a round at any time.
-	// The one exception is the first round after a start: the page's table of servers would otherwise stay empty
-	// for as long as something plays. It is tried once (last is set whether or not it got answers).
-	first := at.IsZero() && last.IsZero()
-	if quiet < quietSpell && !asked && !first {
+	// Rule 1: nothing is pinged while anything plays or records, nor until nothing has played for quietSpell:
+	// the network is left to the streams, and to a viewer on its way back (incident 18; putting the rounds back
+	// under playback on Dec 6 was followed by stutters again). The first round after a start waits the same
+	// quiet spell (it used to run the moment nothing played, and on Dec 7 it pinged 257 servers 60 times each
+	// right between two channel changes). A round not asked for stops as soon as anything starts to play
+	// (probeServers). The page's button still runs a round at any time.
+	if !asked && quiet < quietSpell {
 		return
 	}
+	l.mu.Lock()
+	l.probeQuiet = !asked
+	l.mu.Unlock()
+	defer func() { l.mu.Lock(); l.probeQuiet = false; l.mu.Unlock() }()
 	if pickKey(s.vpnEnv()) == "" {
 		l.pickDrop()
 		return

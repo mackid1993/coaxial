@@ -918,23 +918,23 @@ func (l *launcher) askRegistries(tag string, usable func(program) bool) (got pro
 }
 
 // ---------------------------------------------------------------------------
-// Is there a newer VPN program? Asked once an hour while nothing plays, and when the page asks. Taking it means starting the VPN
+// Is there a newer VPN program? Asked every 3 hours while nothing plays, and when the page asks. Taking it means starting the VPN
 // again, which cuts what is playing. So it is installed by itself only after nothing has played for a while,
 // and if the VPN does not connect with it, the one before is put back and that build is left alone.
 // ---------------------------------------------------------------------------
 
 const (
-	updateEvery = time.Hour
+	updateEvery = 3 * time.Hour
 	idleMinutes = 10 // nothing playing for this long before an update is installed unasked
 )
 
 var updateWait = 2 * time.Minute // the VPN must be up again within this, or the update is undone (a variable for the tests)
 
-// quietSpell: nothing must have played for this long before the launcher does its timed work unasked: the hourly
-// ping round and the hourly look for a newer VPN program. "Nothing plays right now" is not enough. A viewer whose
+// quietSpell: nothing must have played for this long before the launcher does its timed work unasked: the ping
+// round and the look for a newer VPN program (rule 1). "Nothing plays right now" is not enough. A viewer whose
 // player dropped out for half a minute and is on its way back found every VPN server being pinged and the
 // registry asked just as it tuned again. (A variable for the tests.)
-var quietSpell = 5 * time.Minute
+var quietSpell = 10 * time.Minute
 
 // errSkipped: the newest build is the one left alone (see skipped).
 var errSkipped = errors.New("the newest build is the one left alone after an update it did not connect with")
@@ -1241,8 +1241,8 @@ func (l *launcher) watchProgram() {
 			writeWhole(filepath.Join(bin, "good.json"), map[string]string{"digest": works})
 			good = works
 		}
-		// The VPN servers are pinged once an hour, once nothing has played for quietSpell (probeTick), and the VPN is
-		// moved to a better one once nothing has played for a while (probe.go).
+		// The VPN servers are pinged every 3 hours, once nothing has played for quietSpell (probeTick), and the VPN
+		// is moved to a better one once nothing has played for a while (probe.go).
 		playing := !nothingPlaying()
 		quiet := time.Duration(0)
 		if !playing && !quietSince.IsZero() {
@@ -1256,7 +1256,7 @@ func (l *launcher) watchProgram() {
 		if quietSince.IsZero() {
 			quietSince = time.Now()
 		}
-		// Is a newer VPN program out? Asked once an hour, and like the pings only once nothing has played for
+		// Is a newer VPN program out? Asked every 3 hours, and like the pings only once nothing has played for
 		// quietSpell (rule 1): a newer build is installed only after idleMinutes with nothing playing, so this loses nothing.
 		if quiet >= quietSpell && time.Since(asked) >= updateEvery {
 			l.checkProgram("hourly")

@@ -560,6 +560,9 @@ func (f *front) stream(c *counted, r *http.Request, w what, follow bool, target,
 		f.forward(c, r, target, scheme, hostport, 60, guard)
 		return
 	}
+	if w.kind == "vod" {
+		filmAsked(who, f.port, w.item) // (for the status page)
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	addr := r.URL.RequestURI()
@@ -776,7 +779,8 @@ func (f *front) forwardHeld(c *counted, r *http.Request, target, scheme, hostpor
 	// web server left at its defaults types a .ts file as text.)
 	if resp.StatusCode < 300 && who != "127.0.0.1" && who != "::1" && // (not the relay's own bridge)
 		(hd != nil || strings.HasPrefix(kind, "video/") || strings.HasPrefix(kind, "audio/") || strings.HasPrefix(kind, "application/octet-stream")) {
-		defer watching(who)() // a film, an episode or catch-up: someone is watching (see playingNow)
+		done := watching(who) // a film, an episode or catch-up: someone is watching (see playingNow)
+		defer func() { done(); filmSent(who, c.bytes) }()
 	}
 	if p := f.speedOf(r, hd); p != nil && resp.StatusCode < 300 {
 		src = &throttle{r: src, ctx: r.Context(), p: p}

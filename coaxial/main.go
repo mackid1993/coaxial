@@ -59,7 +59,7 @@ const (
 	// lumps, 15 to 17 s at peak load, see gapWarn), and no longer than a player's own wait for bytes: a
 	// connection that went quiet without closing (through a VPN tunnel that can happen) would otherwise hold
 	// every reader on the channel, and a player that asked again would be put back on the same quiet stream.
-	liveQuiet = 20
+	liveQuiet = 25
 )
 
 var mu sync.Mutex // all shared state; held only between waits (the Python ran on one thread)

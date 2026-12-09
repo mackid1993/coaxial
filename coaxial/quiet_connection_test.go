@@ -250,13 +250,14 @@ func TestLiveTSQuietConnectionIsClosed(t *testing.T) {
 		t.Fatalf("no video before the connection went quiet")
 	}
 	last := v.t[len(v.t)-1]
-	// (20 s, written out: above the 15 to 17 s pauses healthy providers make, and no longer than players wait.
-	// A test that only followed the constant passed with the limit set to 45 s.)
-	if quiet := ended - last; quiet < 19 || quiet > 23 {
-		t.Errorf("the player was let go %.1f s after its last video (%.1f s in), want after 20 s", quiet, ended)
+	// (25 s, written out: above the 15 to 20 s gaps providers make, a looped 24/7 channel's file change included,
+	// and well under the 35 to 60 s waits that outlasted players. A test that only followed the constant passed with
+	// the limit set to 45 s.)
+	if quiet := ended - last; quiet < 24 || quiet > 28 {
+		t.Errorf("the player was let go %.1f s after its last video (%.1f s in), want after 25 s", quiet, ended)
 	}
-	if liveQuiet != 20 {
-		t.Errorf("liveQuiet is %d s, want 20", liveQuiet)
+	if liveQuiet != 25 {
+		t.Errorf("liveQuiet is %d s, want 25", liveQuiet)
 	}
 	time.Sleep(1500 * time.Millisecond)
 	if n := asked.Load(); n != 1 {
