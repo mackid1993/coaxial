@@ -46,8 +46,8 @@ the VPN. It is a proxy, not a player (rule 19).
    given in the container's own environment (compose) is replaced; `vpn.extra` is where to set it.
    gluetun's own traffic is kept small the same way (`gluetunEnv`): no version look-up
    (`VERSION_INFORMATION=off`), one ping address, a health check that only connects to `1.1.1.1:53` (no name
-   look-up, no TLS), no proxy servers or port forwarding, and the release `v3.41.3` unless `gluetun_version`
-   names another.
+   look-up, no TLS), no proxy servers or port forwarding. gluetun stays on `latest` unless `gluetun_version`
+   names a tag: a VPN program must take security fixes as they come (taken only when nothing plays).
 2. **Never hold or delay video in the proxy.** No reserve, no smoothing, no pacing of the opener, no
    steady delivery for recorders, no held tail packet. Anything held is lost when a recorder hangs up on
    the minute, and every reshaping of the provider's bursts tried so far made players worse.

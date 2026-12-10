@@ -467,7 +467,7 @@ restart the container. If the file is missing at start, coaxial writes `settings
     "server_countries": "",
     "server_cities": "",
     "update_hours": 0,
-    "gluetun_version": "v3.41.3",
+    "gluetun_version": "latest",
     "extra": { "ANY_GLUETUN_VARIABLE": "value" }
   }
 }
@@ -484,7 +484,7 @@ restart the container. If the file is missing at start, coaxial writes `settings
 | `ui.log_level` | How much goes into the log: `everything`, `detailed` (also when left out), `normal` or `quiet`. See [The log](#the-log). |
 | `vpn` | gluetun's settings. Every key but `extra`, `update_hours` and `gluetun_version` is a gluetun variable written in small letters: `wireguard_private_key` is `WIREGUARD_PRIVATE_KEY`, `service_provider` and `type` are `VPN_SERVICE_PROVIDER` and `VPN_TYPE`. The VPN service must be set. |
 | `vpn.update_hours` | How often, in hours, gluetun refreshes its list of your VPN service's servers by itself (its `UPDATER_PERIOD`). 0, never, if left out: gluetun downloads the list through the VPN on its own timer whatever is playing, so coaxial leaves it off and `Refresh server list` does it when you ask. Set a number to turn it on anyway. |
-| `vpn.gluetun_version` | Which gluetun program runs: a tag of gluetun's image such as `v3.41.3`, or `latest` for gluetun's newest build, published as it is made. Left out, the gluetun release this coaxial was tried with: `v3.41.3`. The web page does not write it into the file, so a later coaxial moves you on to its release. A `latest` already in the file stays: earlier versions of the web page wrote it there; delete the line to have the release. (`builtin`, from earlier versions, reads as `latest`: the image holds no copy of gluetun.) |
+| `vpn.gluetun_version` | Which gluetun program runs: `latest` (also when left out) or a tag of gluetun's image such as `v3.41.3` to stay on one version. `latest` keeps the VPN program patched: a newer build is taken only once nothing has played for a while. (`builtin`, from earlier versions, reads as `latest`: the image holds no copy of gluetun.) |
 | `WIREGUARD_MTU` (under `vpn.extra`) | WireGuard's packet size. coaxial sets 1320, gluetun's long-standing default, so the tunnel never depends on a size found at start. Set a number here only if your VPN service asks for one. |
 | `HEALTH_RESTART_VPN` (under `vpn.extra`) | Whether gluetun restarts the tunnel by itself when one of its own checks fails. coaxial sets `off`: gluetun does that whatever is playing, and a check can fail while the tunnel works. coaxial restarts a dead tunnel itself, only when no video is moving (see [the VPN server](#choosing-the-vpn-server)). Set `on` to hand it back to gluetun; coaxial then leaves it alone. |
 | What gluetun sends by itself | coaxial keeps it small, whatever plays: `VERSION_INFORMATION=off` (no look-up at api.github.com), one ping address (`HEALTH_ICMP_TARGET_IPS=1.1.1.1`, `HEALTH_SMALL_CHECK_TYPE=icmp`), a 5-minute health check that only opens a connection, with no name look-up and no TLS (`HEALTH_TARGET_ADDRESSES=1.1.1.1:53`), `HTTPPROXY`, `SHADOWSOCKS`, `VPN_PORT_FORWARDING` and `BORINGPOLL_GLUETUNCOM` off, and for WireGuard a keepalive every 25 s (`WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL=25s`, sent only when nothing else went out for that long). Each can be set otherwise under `vpn.extra`; given in the container's own environment it is replaced. |
@@ -822,7 +822,7 @@ copy of it: coaxial fetches that file itself, so a new gluetun never needs a new
   settings are filled in, because the page lists the VPN services from it.
 
 - **At every start of the container**, before the VPN is started, coaxial asks gluetun's image what the tag in
-  `vpn.gluetun_version` (`v3.41.3` unless you set another) is now: at `ghcr.io/qdm12/gluetun` first, and at
+  `vpn.gluetun_version` (`latest` unless you set another) is now: at `ghcr.io/qdm12/gluetun` first, and at
   `qmcgaw/gluetun` on Docker Hub if that fails. If it does not have that build yet, it downloads the layer that holds
   the program for this machine's processor. The VPN is not up yet, so this request does not go through it. When the
   VPN is started again for a settings change or another server, the registry is asked again only if the last answer
@@ -848,8 +848,7 @@ copy of it: coaxial fetches that file itself, so a new gluetun never needs a new
   build is also taken whenever the container starts again.
 - **A newer build that cannot run here is never installed.** It is checked before the VPN is stopped; if it fails, the
   VPN stays as it is and the log says so. It is not tried again by itself until a newer one is out.
-- **One version is the default.** Left out, `vpn.gluetun_version` is `v3.41.3`, a gluetun release; coaxial then looks
-  only at that tag. Set another tag to stay on it, or `latest` to follow gluetun's newest build.
+- **To stay on one version**, set `vpn.gluetun_version` to a tag such as `v3.41.3`. coaxial then looks only at that tag.
 
 The downloaded program runs with the VPN's privileges. Every start of the VPN logs which program runs and why, on a
 line containing `VPN program:`. Only gluetun's own program is fetched. The system tools it relies on (`openvpn`,

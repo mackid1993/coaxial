@@ -309,7 +309,7 @@ func TestTidy(t *testing.T) {
 
 func TestGluetunVersion(t *testing.T) {
 	s := goodSettings()
-	if v, ok := s.gluetunVersion(); v != "v3.41.3" || !ok {
+	if v, ok := s.gluetunVersion(); v != "latest" || !ok {
 		t.Errorf("not set: %q", v)
 	}
 	_, key, _ := (&launcher{dir: "/config"}).gluetunEnv(s)

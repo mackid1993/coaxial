@@ -122,12 +122,12 @@ func TestGluetunKeepaliveOnlyForWireGuard(t *testing.T) {
 	}
 }
 
-// gluetun's "latest" is its newest build, published as it is made. With no version in the settings, the
-// release v3.41.3 runs, is looked up for updates, and the page does not write it into the file (so a newer
-// Coaxial's default still reaches it). A settings.json that has "latest" saved keeps it, through the page too.
-func TestGluetunDefaultVersionIsARelease(t *testing.T) {
+// With no version in the settings, gluetun's newest build ("latest") runs and is looked up for updates, so a
+// fix to the VPN program reaches the install by itself; the page does not write the default into the file.
+// A tag that is saved stays, through the page too.
+func TestGluetunDefaultVersionIsLatest(t *testing.T) {
 	f := newFakeRegistry(t)
-	f.tags["v3.41.3"] = f.tags["single"]
+	f.tags["v3.40.0"] = f.tags["single"]
 	cvgRegistries(t, cvgRuns, f.reg())
 	page := func(s *settings) *settings { // the page sends back what it was shown
 		data, _ := json.Marshal(s.masked())
@@ -141,37 +141,32 @@ func TestGluetunDefaultVersionIsARelease(t *testing.T) {
 		l := &launcher{dir: t.TempDir(), set: s}
 		return l.checkProgram("test")["newest"]
 	}
-
-	s := &settings{}
-	if err := s.parse([]byte(sampleSettings)); err != nil {
+	none := &settings{}
+	if err := none.parse([]byte(`{"vpn":{"service_provider":"custom","type":"wireguard"}}`)); err != nil {
 		t.Fatal(err)
 	}
-	if v, ok := s.gluetunVersion(); v != "v3.41.3" || !ok {
-		t.Errorf("the sample, no version: %q", v)
+	if v, ok := none.gluetunVersion(); v != "latest" || !ok {
+		t.Errorf("no version: %q", v)
 	}
-	if v, _ := page(s).gluetunVersion(); v != "v3.41.3" || page(s).VPN.Vars["gluetun_version"] != "" {
-		t.Errorf("saved from the page, no version: %q, written as %q", v, page(s).VPN.Vars["gluetun_version"])
+	if back := page(none); back.VPN.Vars["gluetun_version"] != "" {
+		t.Errorf("saved from the page, no version: written as %q", back.VPN.Vars["gluetun_version"])
 	}
-	if got := check(s); got != short(f.tags["single"]) {
-		t.Errorf("the update check with no version asked for %v, not v3.41.3 (%s)", got, short(f.tags["single"]))
+	if got := check(none); got != short(f.index) {
+		t.Errorf("the update check with no version asked for %v, not latest (%s)", got, short(f.index))
 	}
-	if got := check(nil); got != short(f.tags["single"]) {
-		t.Errorf("the update check with no settings yet asked for %v, not v3.41.3", got)
+	if got := check(nil); got != short(f.index) {
+		t.Errorf("the update check with no settings yet asked for %v, not latest", got)
 	}
-
 	file := filepath.Join(t.TempDir(), "settings.json")
-	os.WriteFile(file, []byte(`{"vpn":{"service_provider":"custom","type":"wireguard","gluetun_version":"latest"}}`), 0o600)
-	old, err := loadSettings(file)
+	os.WriteFile(file, []byte(`{"vpn":{"service_provider":"custom","type":"wireguard","gluetun_version":"v3.40.0"}}`), 0o600)
+	pinned, err := loadSettings(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v, _ := old.gluetunVersion(); v != "latest" {
-		t.Errorf("\"latest\" saved: %q", v)
+	if v, _ := page(pinned).gluetunVersion(); v != "v3.40.0" {
+		t.Errorf("a tag saved, then saved from the page: %q", v)
 	}
-	if v, _ := page(old).gluetunVersion(); v != "latest" {
-		t.Errorf("\"latest\" saved, then saved from the page: %q", v)
-	}
-	if got := check(old); got != short(f.index) {
-		t.Errorf("\"latest\" saved: the update check asked for %v, not latest (%s)", got, short(f.index))
+	if got := check(pinned); got != short(f.tags["single"]) {
+		t.Errorf("a tag saved: the update check asked for %v, not that tag", got)
 	}
 }

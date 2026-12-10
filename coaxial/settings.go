@@ -7,7 +7,7 @@
 //	                                                          advanced: what a provider needs handled (see advanced)
 //	  "ui":        {"port": 8195, "log_level": "detailed"}, the web interface and the health check; how much the
 //	                                                          log tells: detailed (also when not set), normal or quiet
-//	  "vpn":       {"service_provider": "", "type": "wireguard", ..., "update_hours": 0, "gluetun_version": "v3.41.3",
+//	  "vpn":       {"service_provider": "", "type": "wireguard", ..., "update_hours": 0, "gluetun_version": "latest",
 //	                "extra": {"ANY_GLUETUN_VARIABLE": "value"}}
 //	}
 //
@@ -35,9 +35,9 @@ const (
 	// set: gluetun downloads the list through the VPN on its timer whatever plays (rule 1 in AGENTS.md). The
 	// page's "Refresh server list" button does it when asked.
 	defaultUpdateHours = 0
-	// The gluetun release run when the settings name none: a release, not "latest" (gluetun's newest build,
-	// which can change under a running VPN at any time). Moved on by a new Coaxial, after it was tried.
-	defaultGluetunVersion = "v3.41.3"
+	// The gluetun build run when the settings name none: its newest, so a fix to the VPN program reaches
+	// every install by itself (taken only when nothing plays, see autoUpdate). A tag pins one on purpose.
+	defaultGluetunVersion = "latest"
 )
 
 // port: a port as written in the file or sent by the web page: a number, or text that should be one.
@@ -251,9 +251,9 @@ func (s *settings) updateHours() (int, bool) {
 
 var versionRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
 
-// gluetunVersion: which gluetun program runs ("gluetun_version" under "vpn"): defaultGluetunVersion when not
-// set, else a tag of gluetun's image such as "v3.41.3", or "latest" for its newest build. ("builtin", from
-// builds whose image held a copy of gluetun, reads as "latest", as it did before there was a default.)
+// gluetunVersion: which gluetun program runs ("gluetun_version" under "vpn"): "latest" (also when not set,
+// defaultGluetunVersion) or a tag of gluetun's image such as "v3.41.3" to stay on one version. ("builtin",
+// from builds whose image held a copy of gluetun, reads as "latest": this image holds none.)
 func (s *settings) gluetunVersion() (string, bool) {
 	v := strings.TrimSpace(s.VPN.Vars["gluetun_version"])
 	if v == "" {
@@ -737,6 +737,7 @@ const sampleSettings = `{
     "server_countries": "",
     "server_cities": "",
     "update_hours": 0,
+    "gluetun_version": "latest",
     "extra": {
       "TZ": "America/New_York"
     }
