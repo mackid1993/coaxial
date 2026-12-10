@@ -48,12 +48,15 @@ var wgPorts = map[string]uint16{"airvpn": 1637, "fastestvpn": 51820, "ivpn": 582
 var wgAddresses = map[string]string{"nordvpn": "10.5.0.2/32", "protonvpn": "10.2.0.2/32"}
 
 const (
-	defaultMTU  = 1320              // gluetun's packet size in Coaxial (gluetunEnv): what the path is known to carry
-	deadMove    = time.Minute       // no data through the tunnel and no test connection through it for this long: another server
-	healthKeep  = 10 * time.Second  // a health answer is kept this long
-	rxFresh     = 15 * time.Second  // data came through this recently: the tunnel works, no test connection is made
-	hsFresh     = 180 * time.Second // a handshake this recent: the tunnel works (WireGuard drops keys older than this)
-	dialTimeout = 30 * time.Second
+	defaultMTU = 1320              // gluetun's packet size in Coaxial (gluetunEnv): what the path is known to carry
+	deadMove   = time.Minute       // no data through the tunnel and no test connection through it for this long: another server
+	healthKeep = 10 * time.Second  // a health answer is kept this long
+	rxFresh    = 15 * time.Second  // data came through this recently: the tunnel works, no test connection is made
+	hsFresh    = 180 * time.Second // a handshake this recent: the tunnel works (WireGuard drops keys older than this)
+	// unansweredBytes: this much sent through the tunnel with nothing back for rxFresh means it is dead: more than
+	// two keepalives (32 bytes each), as much as one handshake initiation (148) or a connection's first packet.
+	unansweredBytes = 148
+	dialTimeout     = 30 * time.Second
 )
 
 // wgEntry: a server as the lists give it, with its WireGuard key.
@@ -344,9 +347,15 @@ func connect(p *wgPlan) (*tunnel, error) {
 
 // counters: bytes received from the server and the last handshake, from wireguard-go.
 func (t *tunnel) counters() (rx int64, handshake time.Time) {
+	rx, _, handshake = t.allCounters()
+	return rx, handshake
+}
+
+// allCounters: counters, and the bytes sent through the tunnel.
+func (t *tunnel) allCounters() (rx, tx int64, handshake time.Time) {
 	got, err := t.dev.IpcGet()
 	if err != nil {
-		return 0, time.Time{}
+		return 0, 0, time.Time{}
 	}
 	var sec int64
 	for _, line := range strings.Split(got, "\n") {
@@ -354,6 +363,8 @@ func (t *tunnel) counters() (rx int64, handshake time.Time) {
 		switch k {
 		case "rx_bytes":
 			rx, _ = strconv.ParseInt(v, 10, 64)
+		case "tx_bytes":
+			tx, _ = strconv.ParseInt(v, 10, 64)
 		case "last_handshake_time_sec":
 			sec, _ = strconv.ParseInt(v, 10, 64)
 		}
@@ -361,7 +372,7 @@ func (t *tunnel) counters() (rx int64, handshake time.Time) {
 	if sec > 0 {
 		handshake = time.Unix(sec, 0)
 	}
-	return rx, handshake
+	return rx, tx, handshake
 }
 
 // vpnPart: the running VPN part.
@@ -373,6 +384,7 @@ type vpnPart struct {
 	mu       sync.Mutex
 	lastRx   int64
 	rxAt     time.Time // when data last came through
+	txAtRx   int64     // bytes sent through the tunnel when data last came through
 	probeAt  time.Time
 	probeOK  bool
 	goodAt   time.Time // when the tunnel last worked (data through it, or a test connection)
@@ -505,16 +517,22 @@ func (v *vpnPart) healthy() (bool, string) {
 	if t == nil {
 		return false, "not connected"
 	}
-	rx, hs := t.counters()
+	rx, tx, hs := t.allCounters()
 	now := time.Now()
 	v.mu.Lock()
-	if rx != v.lastRx {
-		v.lastRx, v.rxAt = rx, now
+	if rx != v.lastRx || v.rxAt.IsZero() {
+		v.lastRx, v.rxAt, v.txAtRx = rx, now, tx
 	}
-	rxAt := v.rxAt
+	rxAt, sent := v.rxAt, tx-v.txAtRx
 	cached := now.Sub(v.probeAt) < healthKeep
 	ok := v.probeOK
 	v.mu.Unlock()
+	// What went into the tunnel and got nothing back for rxFresh: a dead tunnel, told by WireGuard's own counters
+	// with nothing sent for the purpose (rule 1). A keepalive (32 bytes every 25 s) is not counted: a quiet
+	// stream sends nothing else, and a server does not answer it; a connection or a handshake is more.
+	if now.Sub(rxAt) >= rxFresh && sent >= unansweredBytes {
+		return false, "what was sent through the tunnel got no answer"
+	}
 	good, probe := healthJudge(now, rxAt, hs, askGate())
 	if good {
 		v.mu.Lock()

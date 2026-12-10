@@ -37,7 +37,7 @@ func TestGluetunBlockListTimerIsOff(t *testing.T) {
 	if got["DNS_UPDATE_PERIOD"] != "0" {
 		t.Errorf("gluetun is started with DNS_UPDATE_PERIOD=%s: it downloads its block lists through the tunnel on that timer, playing or not", got["DNS_UPDATE_PERIOD"])
 	}
-	for k, want := range map[string]string{"BLOCK_MALICIOUS": "on", "UPDATER_PERIOD": "0"} {
+	for k, want := range map[string]string{"BLOCK_MALICIOUS": "off", "UPDATER_PERIOD": "0"} { // (block lists off: gluetunEnv)
 		if got[k] != want {
 			t.Errorf("gluetun is started with %s=%s, not %s as before", k, got[k], want)
 		}
@@ -80,7 +80,7 @@ func TestGluetunDoesNotRestartTheTunnelByItself(t *testing.T) {
 		}
 	}
 	sort.Strings(own)
-	if want := []string{"BORINGPOLL_GLUETUNCOM", "DNS_UPDATE_PERIOD", "HEALTH_ICMP_TARGET_IPS", "HEALTH_RESTART_VPN", "HEALTH_SMALL_CHECK_TYPE",
+	if want := []string{"BLOCK_ADS", "BLOCK_MALICIOUS", "BLOCK_SURVEILLANCE", "BORINGPOLL_GLUETUNCOM", "DNS_UPDATE_PERIOD", "HEALTH_ICMP_TARGET_IPS", "HEALTH_RESTART_VPN", "HEALTH_SMALL_CHECK_TYPE",
 		"HEALTH_TARGET_ADDRESSES", "HTTPPROXY", "HTTP_CONTROL_SERVER_ADDRESS", "SHADOWSOCKS", "STORAGE_SERVERS_DIRECTORY_PATH", "VERSION_INFORMATION",
 		"VPN_PORT_FORWARDING", "WIREGUARD_MTU", "WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL"}; !slices.Equal(own, want) {
 		t.Errorf("Coaxial sets %v of its own for gluetun; want %v and nothing else", own, want)

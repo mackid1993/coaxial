@@ -5,6 +5,10 @@ import (
 	"time"
 )
 
+// The tests' stand-in tunnels are no kernel WireGuard: their handshake reads as just made, so gluetun's word (or
+// the stand-in's) decides, as before. TestTunnelUpNeedsAFreshHandshake sets its own.
+func init() { tunnelHandshake = func() (time.Time, bool) { return time.Now(), true } }
+
 // With WireGuard, gluetun's checks stay inside the container, so the tunnel is called up only while WireGuard's
 // last handshake is recent; a handshake that cannot be read leaves gluetun's word alone; OpenVPN is unchanged.
 func TestTunnelUpNeedsAFreshHandshake(t *testing.T) {
