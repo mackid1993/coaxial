@@ -189,7 +189,9 @@ var dialer = &net.Dialer{Timeout: connectWait, ControlContext: func(ctx context.
 		return &refused{status: 403}
 	}
 	if providerRcvBuf > 0 && strings.HasPrefix(network, "tcp") {
-		c.Control(func(fd uintptr) { syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, providerRcvBuf) })
+		c.Control(func(fd uintptr) {
+			syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, providerRcvBuf)
+		})
 	}
 	return nil
 }}
