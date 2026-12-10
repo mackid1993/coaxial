@@ -60,6 +60,10 @@ func TestGluetunSendsLittleThroughTheTunnel(t *testing.T) {
 	for k, v := range quietEnv {
 		want[k] = v
 	}
+	// A WireGuard VPN (the sample's): gluetun's checks stay inside the container (TestGluetunChecksStayInsideForWireGuard).
+	if isWireGuard([]string{"VPN_TYPE=" + s.vpnEnv()["VPN_TYPE"]}) {
+		want["HEALTH_ICMP_TARGET_IPS"], want["HEALTH_TARGET_ADDRESSES"] = "127.0.0.1", "127.0.0.1:8000"
+	}
 	for k, v := range want {
 		if got[k] != v {
 			t.Errorf("gluetun is started with %s=%q, want %q", k, got[k], v)
