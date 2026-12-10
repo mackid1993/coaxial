@@ -650,8 +650,8 @@ addresses filled in, and the private key must be pasted again when switching ser
 the provider itself and through coaxial being restarted under a playing channel (the player's buffer covered both).
 What made it look good is not its speed, which was no better than the others, but that its connections never went
 quiet on their own: video kept arriving ahead of real time, minute after minute. On the Test VPN page (below) it
-kept the video at least 6 seconds ahead of real time for the whole test, run after run, with 0 to 1% of pings
-lost and about 5 ms to the server. Setup notes: set `SERVER_CATEGORIES=Standard VPN servers`, because Dedicated IP and Double VPN servers need
+kept the video at least 6 seconds ahead of real time for the whole test on channels sent with a head start, run
+after run, with 0 to 1% of pings lost and about 5 ms to the server. Setup notes: set `SERVER_CATEGORIES=Standard VPN servers`, because Dedicated IP and Double VPN servers need
 add-ons and gluetun skips them otherwise; like Proton, Nord drops pings sent faster than about four a second, so
 coaxial paces its own.
 
@@ -682,7 +682,10 @@ kept arriving ahead of real time on a long stream**. In order of importance:
 ### The Test VPN page
 
 The **Test VPN** page measures those things against your own provider, through your own VPN, in about three
-minutes. There is one button per provider. Here is exactly what happens when you press it.
+minutes. There is one button per provider, with a small field next to it: type a channel's number or part of its
+name there to test that channel, or leave it empty for a channel picked at random. When a run finishes while the page is
+open, the field is filled with the number of the channel that was played, so pressing the button again repeats the
+same channel; clear it for a random one. Here is exactly what happens when you press the button.
 
 **Before it starts**, the page tells you what it is about to do and asks you to confirm: it will log in to the
 provider once, use one line of your account for about three minutes, and play the channel as MPEG-TS whatever the
@@ -697,16 +700,24 @@ goes through it: if some device uses the provider directly, the test may cut it 
    the test counts as something playing.
 3. **It fetches the provider's channel list**, through the VPN: one login and the list, the same as `Refresh
    channel names`.
-4. **It rolls the dice.** The list is shuffled and the test takes the first channel, so every run is a fair sample
-   of the provider and not a channel you picked because you know it works. A channel gets 8 seconds to answer and
-   15 seconds to send its first video. Channels that do not (an event channel with no event on, a channel off the
-   air) are passed over and the next one is tried, up to five. The page lists the ones it skipped and why.
+4. **It takes your channel, or rolls the dice.** With the field empty, the list is shuffled and the test takes the
+   first channel, so every run is a fair sample of the provider. A channel gets 8 seconds to answer and 15 seconds
+   to send its first video. Channels that do not (an event channel with no event on, a channel off the air) are
+   passed over and the next one is tried, up to five. The page lists the ones it skipped and why. With a channel
+   typed in the field, that channel is played and no other: a number (with or without a `#` in front, as the page
+   prints it) is taken as the channel's number in the
+   provider's list, anything else as part of a name (capitals do not matter). If several names fit, the first
+   one by channel number is used and the page says which. If none fits, or the channel does not play, the test
+   says so and plays nothing.
 5. **It plays the channel for 3 minutes through the VPN**, reading it as a player would, as fast as it comes. It
    reads through ordinary pauses; only 30 seconds with nothing at all ends it (and that is reported as the stall it
    is). If the channel's own clock starts over during the test (a 24/7 channel moving to its next episode), the
    measurement cannot run across it, so that channel is dropped and another one is played.
 6. **Meanwhile it pings the VPN server in use 100 times**, from outside the tunnel, about three a second (paced, so a
-   service that drops fast pings does not read as lossy).
+   service that drops fast pings does not read as lossy). The server is the one coaxial chose, or the one named in
+   the settings (its address comes from the service's server list), or the address given in the settings for a
+   server of your own (an IPv4 address: coaxial pings IPv4 only). Where the settings leave the choice among several servers to the VPN client, coaxial does
+   not know which one is in use, and the page says the pings were not made and why.
 7. **It stops at once if something else needs the line.** If anything starts playing on that provider during the
    test, the test gives the line up within a second and says so.
 
@@ -714,29 +725,45 @@ goes through it: if some device uses the provider directly, the test may cut it 
 
 - **How far the video is ahead of real time.** Every MPEG-TS channel carries its own clock (the PCR). The test
   adds up how much of that clock has arrived and compares it with the wall clock, from 10 seconds in (after the
-  channel's opening burst has settled) to the end. It reports the lowest point, and how many times and by how much
-  delivery fell behind.
+  channel's opening burst has settled) to the end, a silence still running at the end included. It reports the
+  lowest point, and how many times and by how much delivery fell behind real time (up to 2 seconds behind is
+  timing slack and is not counted). How far ahead a channel starts is the provider's side: a channel in use
+  usually opens with a burst of many seconds, while one nobody was watching is often started up when asked for,
+  slow to its first video and with little or no head start, reading about 0 seconds ahead as each part comes, on
+  any VPN. The same channel can do either from one run to the next. So a small lead is never marked down; a run
+  under 3 seconds ahead at its lowest is told as one with little or no head start, with the advice to run it
+  again on the same channel or on one that is in use.
 - **Every silence:** each stretch with nothing arriving, the longest, and how many lasted 5 and 10 seconds or more.
 - **Speed:** the average and the peak (in one-second steps), against the channel's own rate (its bytes over its
-  own clock).
-- **Time to first video:** from asking for the channel to its first data.
+  own clock), and whether over the whole read the channel arrived slower than it plays.
+- **Time to first video:** from asking for the channel to its first data. This is mostly the provider and the
+  channel (one nobody was watching takes longer to start), so it is shown and never counts against the result.
 
 **How it judges them:**
 
 | Check | Good | Weak spot | Problem |
 | --- | --- | --- | --- |
-| Video kept ahead of real time | never fell behind, at least 3 s ahead at its lowest | never fell behind, under 3 s ahead at its lowest | fell behind real time at any point |
-| Silences | the video stayed ahead through every one | | a silence made delivery fall behind |
-| Speed | peak at least 3 times what the channel needs | 1.5 to 3 times | under 1.5 times |
-| Time to first video | 2 s or less | 2 to 5 s | over 5 s |
+| Video kept ahead of real time | never more than 2 seconds behind real time (with little or no head start too) | fell more than 2 and up to 5 seconds behind: a player that started playing at once would have paused that long | fell more than 5 seconds behind, or nothing arrived for 20 seconds or more, or the read ended on a stall |
+| Silences | every other case | delivery fell behind and the longest silence was 5 seconds or more | 20 seconds or more with nothing arriving (most players give up on a connection by then), or the read ended on a stall |
+| Speed | arrived at least as fast as it plays (97% or more of its pace over the whole read) | | arrived slower than it plays |
+| Time to first video | 2 s or less (over 2 s: shown, not marked) | | |
 | VPN server | under 2% of pings lost, jitter 10 ms or less | 2 to 5% lost, or jitter over 10 ms | 5% or more lost, or jitter over 30 ms |
 
-A VPN server that answers none of the pings fails the test outright: it cannot be measured, and the page says so.
-The overall verdict is the worst of the five: "carried this channel well", "with some weak spots", or "struggled".
+The peak speed is shown and not marked: a channel the provider sends evenly never arrives faster than it plays, on
+any VPN. A VPN server that answers none of the pings fails the test outright: it cannot be measured, and the page
+says so. The overall verdict is the worst of the marked checks: the channel "played well through your VPN", "with
+some weak spots", or "did not play well". What is only shown never pulls it down. Every weak spot and problem
+says that the test reads through the VPN only and cannot tell a late provider from a slow VPN. Silences are
+judged as they are shown, in whole seconds (19.5 seconds reads 20 seconds or more). A read ended on a stall when
+nothing arrived for 30 seconds and the test gave the connection up, or when the connection ended after 20 seconds
+or more of nothing; a channel the provider ends during a shorter pause is judged on its numbers.
 
-**Reading the result.** One channel can have a bad moment of its own, and the provider's servers have bad
-minutes too. If a result surprises you, run it again: it picks another channel. A VPN that really stalls does it on
-every channel, every time.
+**Reading the result.** The test sees one channel on its way through your VPN. It cannot see the provider without
+the VPN, so it cannot always tell which of the two was late: it says what arrived and what that usually means. One
+channel can have a bad moment of its own, and the provider's servers have bad minutes too. If a result surprises
+you, run it again: on the same channel first (the field already holds its number; a channel that was just played
+often starts faster and with more of a head start), then on another. A VPN that really stalls does it on every
+channel, every time.
 
 ### Testing by hand
 

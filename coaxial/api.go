@@ -58,7 +58,7 @@ func insideStatus(w http.ResponseWriter, r *http.Request) {
 			answer(w, 200, "application/json", fmt.Sprintf(`{"channels":%d}`, count))
 		}
 	case "/vpn-test/start": // the Test VPN page, after the user agreed to what it does (vpntest.go)
-		if why, ok := vtStart(r.URL.Query().Get("port")); !ok {
+		if why, ok := vtStart(r.URL.Query().Get("port"), r.URL.Query().Get("channel")); !ok {
 			answer(w, 409, "text/plain; charset=utf-8", why)
 		} else {
 			answer(w, 200, "application/json", `{"ok":true}`)

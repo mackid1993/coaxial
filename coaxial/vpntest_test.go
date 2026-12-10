@@ -125,10 +125,10 @@ func TestVPNTestRunsAgainstTheProvider(t *testing.T) {
 		vtNow = nil
 		vtMu.Unlock()
 	}()
-	if why, ok := vtStart(f.port); !ok {
+	if why, ok := vtStart(f.port, ""); !ok {
 		t.Fatalf("the test did not start: %s", why)
 	}
-	if _, ok := vtStart(f.port); ok {
+	if _, ok := vtStart(f.port, ""); ok {
 		t.Errorf("a second test started while one runs")
 	}
 	var st *vtResult
@@ -145,7 +145,7 @@ func TestVPNTestRunsAgainstTheProvider(t *testing.T) {
 	}
 	// A test under way gives the line up within a second when something of the provider starts playing.
 	vtSeconds = 30
-	if why, ok := vtStart(f.port); !ok {
+	if why, ok := vtStart(f.port, ""); !ok {
 		t.Fatalf("the second test did not start: %s", why)
 	}
 	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
@@ -182,7 +182,7 @@ func TestVPNTestRunsAgainstTheProvider(t *testing.T) {
 	ch := &channel{key: "/ts " + f.base + " vt 9", provider: f.base, readers: map[*reader]bool{{kind: "MPEG-TS", who: "192.0.2.9", port: f.port, id: "9"}: true}}
 	channels = map[string]*channel{ch.key: ch}
 	mu.Unlock()
-	if why, ok := vtStart(f.port); ok || !strings.Contains(why, "playing") {
+	if why, ok := vtStart(f.port, ""); ok || !strings.Contains(why, "playing") {
 		t.Errorf("a channel of the provider plays and the test started (%q)", why)
 	}
 }

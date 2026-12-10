@@ -148,22 +148,31 @@
   }
 
   // The Test VPN page: a test that scans for 3 s, then plays a channel; with ?mock&fast it finishes in 20 s.
-  var vtMock = { at: 0, port: '' };
+  // A channel typed next to the button is the one played ("none" stands for a name no channel has). When a run
+  // ends while the page is open, the page puts the channel's number in the field, and the next press plays that
+  // number again ("#1234", as the page prints it, is taken as 1234).
+  var vtMock = { at: 0, port: '', want: '' };
   function vtMockState() {
     if (!vtMock.at) return null;
     var el = (Date.now() - vtMock.at) / 1000 * (q.has('fast') ? 9 : 1), base = { port: vtMock.port, provider: 'Main' };
     if (el < 3) return Object.assign(base, { step: 'scanning', elapsed: 0 });
-    var played = Math.min(180, el - 3);
+    var played = Math.min(180, el - 3), want = vtMock.want;
+    if (want === 'none') {
+      return Object.assign(base, { step: 'failed', channels: 4182, want: want,
+        note: 'No channel of Main has the number "none" or a name with "none" in it, so nothing was played. Check it, or leave the field empty for a channel picked at random.' });
+    }
     var t = Object.assign(base, { step: played < 180 ? 'streaming' : 'done', channels: 4182, channel: '1234', channel_name: 'Example News HD',
-      tried: ['Example Sports 4 (no video in 15 s)'], elapsed: played, mb: Math.round(played * 0.62 * 10) / 10 });
+      elapsed: played, mb: Math.round(played * 0.62 * 10) / 10 });
+    if (want) { t.want = want; t.matched = /^\d+$/.test(want) ? 1 : 3; if (t.matched === 1) t.channel = want; }
+    else t.tried = ['Example Sports 4 (no video in 15 s)'];
     if (t.step === 'done') {
-      t.verdict = 'fair';
+      t.verdict = 'good';
       t.checks = [
-        { name: 'Video kept ahead of real time', level: 'good', text: 'Delivery stayed at least 6.2 s ahead of real time the whole test.' },
-        { name: 'Silences', level: 'warn', text: 'The longest stretch with nothing arriving was 9 s. Providers often send in lumps a few seconds apart; this is on the long side.' },
-        { name: 'Speed', level: 'good', text: 'The channel needs 5.0 Mbit/s; the VPN delivered 5.1 Mbit/s on average and up to 86 Mbit/s.' },
-        { name: 'Time to first video', level: 'good', text: 'The channel sent its first video in 0.4 s.' },
-        { name: 'VPN server', level: 'good', text: 'us5834.nordvpn.com: 0% of 100 pings lost, 9 ms answer time, 1.2 ms jitter.' }];
+        { name: 'Video kept ahead of real time', level: 'good', text: 'Delivery kept pace with real time for the whole test, with little or no video in hand (lowest point: 0.0 s ahead). In this run the channel arrived with little or no head start; a channel nobody was watching often starts that way, whatever the VPN. Run the test again on the same channel, or on one that is in use, to see it with a head start.' },
+        { name: 'Silences', level: 'good', text: 'The longest stretch with nothing arriving was 6 s. Providers send live TV in parts with pauses between them; a pause of that length is usual.' },
+        { name: 'Speed', level: 'good', text: 'This channel needs 5.0 Mbit/s; through your VPN it arrived at 5.1 Mbit/s on average and up to 86 Mbit/s.' },
+        { name: 'Time to first video', level: 'info', text: 'The channel took 3.4 s to send its first video. That is mostly the provider and the channel, not the VPN: a channel nobody was watching takes longer to start. It does not count against the result.' },
+        { name: 'VPN server', level: 'good', text: 'Example#12: 0% of 100 pings lost, 9 ms answer time, 1.2 ms jitter.' }];
     }
     return t;
   }
@@ -179,7 +188,7 @@
     else if (url.pathname === '/api/settings' && method === 'PUT') out = putSettings(JSON.parse(init.body));
     else if (url.pathname === '/api/vpn/options' && method === 'GET' && q.get('servers') !== 'none') out = [200, options];
     else if (url.pathname === '/api/vpn/refresh' && method === 'POST') out = refreshOptions();
-    else if (url.pathname === '/api/vpntest' && method === 'POST') { vtMock.at = Date.now(); vtMock.port = url.searchParams.get('port'); out = [200, { ok: true }]; }
+    else if (url.pathname === '/api/vpntest' && method === 'POST') { vtMock.at = Date.now(); vtMock.port = url.searchParams.get('port'); vtMock.want = (url.searchParams.get('channel') || '').trim().replace(/^#\s*/, ''); out = [200, { ok: true }]; }
     else if (url.pathname === '/api/vpntest' && method === 'GET') out = [200, { ok: true, test: vtMockState() }];
     else out = [404, { ok: false }];
     return new Promise(function (resolve) {

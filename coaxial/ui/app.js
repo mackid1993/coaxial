@@ -1455,15 +1455,25 @@
   }
 
   // ---------- Test VPN ----------
-  // One test at a time, run in Coaxial (vpntest.go): the provider's channel list, a channel picked at random,
-  // 3 minutes of it through the VPN, and pings to the VPN server. The page says all of that before it starts.
-  var vt = { data: null, timer: null, asking: false };
+  // One test at a time, run in Coaxial (vpntest.go): the provider's channel list, the channel typed next to the
+  // button or else one picked at random, 3 minutes of it through the VPN, and pings to the VPN server. The page
+  // says all of that before it starts.
+  var vt = { data: null, timer: null, asking: false, want: {}, live: '', enter: '', asked: false }; // want: the channel in each provider's field (by port); live: the provider whose run this page saw under way; enter: the field Enter went down in
   var VT_STEP = { pending: 'Waiting\u2026', scanning: 'Fetching the channel list through your VPN\u2026', streaming: 'Playing a channel through your VPN\u2026',
     done: 'Done.', failed: 'The test could not finish.', stopped: 'The test stopped.' };
-  var VT_VERDICT = { good: 'Your VPN carried this channel well.', fair: 'Your VPN carried this channel, with some weak spots.',
-    poor: 'Your VPN struggled with this channel.',
+  var VT_VERDICT = { good: 'This channel played well through your VPN.', fair: 'This channel played through your VPN, with some weak spots.',
+    poor: 'This channel did not play well through your VPN.',
     failed: 'The test could not be completed: your VPN server does not answer pings, so it cannot be tested accurately.' };
   function vtRunning(t) { return !!t && (t.step === 'pending' || t.step === 'scanning' || t.step === 'streaming'); }
+  // A run that finishes while this page is open leaves its channel in that provider's channel field, so pressing
+  // the button again repeats the same channel. Only then: a result that was already there when the page was
+  // opened or loaded again fills nothing, and a field cleared or typed over afterwards stays as the user left it.
+  function vtKeepChannel(t) {
+    if (vtRunning(t)) { vt.live = String(t.port); return; } // (a run seen under way)
+    if (!t || !vt.live) return;
+    if (t.step === 'done' && t.channel && String(t.port) === vt.live) vt.want[t.port] = String(t.channel);
+    vt.live = '';
+  }
   async function pollTest() {
     clearTimeout(vt.timer);
     if (route() !== 'test' || vt.asking) return; // (one chain of looks at a time)
@@ -1471,6 +1481,7 @@
     try {
       var r = await api('GET', '/api/vpntest');
       vt.data = r.ok && r.data ? r.data.test : null;
+      vtKeepChannel(vt.data);
     } catch (e) { /* keep the last */ }
     vt.asking = false;
     renderTest();
@@ -1478,9 +1489,26 @@
     if (route() === 'test') vt.timer = setTimeout(pollTest, vtRunning(vt.data) ? 1500 : 6000);
   }
   async function startTest(p, btn) {
-    var go = await ask('Test your VPN with ' + p.name + '?',
+    var want = (vt.want[p.port] || '').trim().replace(/^#\s*/, ''); // ("#123", as the page prints a channel, is channel 123)
+    if (vt.asked) return; // (one question at a time)
+    vt.asked = true;
+    var go;
+    try { go = await vtAsk(p, want, btn); } finally { vt.asked = false; }
+    if (!go) return;
+    btn.disabled = true;
+    try {
+      var r = await api('POST', '/api/vpntest?port=' + encodeURIComponent(p.port) + (want ? '&channel=' + encodeURIComponent(want) : ''));
+      if (!r.ok) toast((r.data && r.data.message) || 'The test could not start.', true);
+      else vt.live = String(p.port); // (its channel goes into the field when it ends)
+    } catch (e) { toast('Could not reach Coaxial.', true); }
+    btn.disabled = false;
+    pollTest();
+  }
+  function vtAsk(p, want, btn) {
+    return ask('Test your VPN with ' + p.name + '?',
       ['This fetches ' + p.name + '\u2019s list of channels: one login and the list, through your VPN.',
-        'It picks one channel at random from that list (another if it does not play) and plays it through your VPN for 3 minutes, measuring how steadily the video arrives.',
+        want ? 'It looks in that list for the channel in the field next to the button (\u201c' + want + '\u201d: a channel\u2019s number, or part of its name; the first one by number if several fit) and plays it through your VPN for 3 minutes, measuring how steadily the video arrives. If no channel fits, or the channel does not play, the test says so and plays nothing else.'
+          : 'It picks one channel at random from that list (another if it does not play) and plays it through your VPN for 3 minutes, measuring how steadily the video arrives.',
         'That uses one line of your ' + p.name + ' account for 3 minutes. Make sure nothing else is watching or recording on ' + p.name + ': the test will not start if something is, and stops at once if something starts.',
         'Coaxial can only see what goes through it. If a device uses ' + p.name + ' directly, not through Coaxial, the test may cut it off or be refused.',
         'The channel is played as MPEG-TS, whatever this provider\u2019s Live format is set to.',
@@ -1488,18 +1516,15 @@
         'At the same time it pings your VPN server 100 times.',
         'Nothing is sent to your provider outside the VPN.'],
       'Run the test', '', btn);
-    if (!go) return;
-    btn.disabled = true;
-    try {
-      var r = await api('POST', '/api/vpntest?port=' + encodeURIComponent(p.port));
-      if (!r.ok) toast((r.data && r.data.message) || 'The test could not start.', true);
-    } catch (e) { toast('Could not reach Coaxial.', true); }
-    btn.disabled = false;
-    pollTest();
   }
   function renderTest() {
     var root = $('#test-root');
     if (!root) return;
+    // (The page is drawn again at every look: a channel field being typed in keeps its place.)
+    var typing = document.activeElement, held = null;
+    if (typing && typing.classList && typing.classList.contains('vt-want') && root.contains(typing)) {
+      held = { port: typing.dataset.port, from: typing.selectionStart, to: typing.selectionEnd };
+    }
     root.textContent = '';
     if (!S.base) { root.appendChild(h('div', { class: 'card vt-intro' }, h('p', { text: 'Loading\u2026' }))); return; }
     var provs = S.base.providers || [];
@@ -1510,18 +1535,40 @@
     root.appendChild(h('div', { class: 'card vt-intro' },
       h('p', { text: 'A VPN can look fast in a speed test and still freeze live TV. What matters is whether video keeps arriving steadily from your provider, minute after minute. This test checks that against your real provider, through your VPN:' }),
       h('ul', null,
-        h('li', { text: 'Video kept ahead of real time: the most important one. Players freeze when delivery falls behind and their buffer runs dry.' }),
-        h('li', { text: 'Silences: stretches with nothing arriving. Some VPNs let connections go quiet for 10 seconds or more.' }),
-        h('li', { text: 'Speed against what the channel needs, and how long the first video took.' }),
+        h('li', { text: 'Video kept ahead of real time: the most important one. Players freeze when delivery falls behind and their buffer runs dry. A channel can arrive with a head start or with none (one nobody was watching often starts with none); that is the provider\u2019s side, so a small head start is not marked down: falling behind real time is.' }),
+        h('li', { text: 'Silences: stretches with nothing arriving. Providers pause between parts; a silence counts when it used up the video in hand, or lasted 20 seconds or more (most players give up on a connection by then).' }),
+        h('li', { text: 'Speed against what the channel needs: marked only when the channel arrived slower than it plays. How long the first video took is shown too; that is mostly the provider and the channel (one nobody was watching takes longer to start).' }),
         h('li', { text: 'Lost pings and jitter to your VPN server.' })),
-      h('p', { class: 'vt-note', text: 'One channel can have a bad moment of its own. If a result surprises you, run the test again: it picks another channel.' })));
+      h('p', { class: 'vt-note', text: 'The test sees one channel through your VPN, so it cannot always tell the provider from the VPN: it says what arrived and what that usually means. One channel can have a bad moment of its own. If a result surprises you, run the test again: after a run, while this page stays open, the field next to the button holds that channel\u2019s number, so pressing the button repeats the same channel (a channel that was just played often starts faster and with more of a head start). Clear the field for one picked at random, or type a channel\u2019s number or part of its name to test a channel you know.' })));
     var t = vt.data, busy = vtRunning(t);
     provs.forEach(function (p) {
       var mine = t && String(t.port) === String(p.port);
       var btn = h('button', { type: 'button', class: 'btn primary', text: mine && busy ? 'Testing\u2026' : 'Run the test' });
       btn.disabled = busy;
       btn.addEventListener('click', function () { startTest(p, btn); });
-      var card = h('div', { class: 'card vt-card' }, h('div', { class: 'vt-top' }, h('span', { class: 'prov-name', text: p.name }), btn));
+      var want = h('input', { type: 'text', class: 'input vt-want', maxlength: '100', autocomplete: 'off', spellcheck: 'false',
+        placeholder: 'Any channel', 'aria-label': 'Channel to test on ' + p.name + ': its number or part of its name. Empty: one picked at random.',
+        title: 'A channel\u2019s number or part of its name. Empty: one picked at random.' });
+      want.dataset.port = p.port;
+      want.value = vt.want[p.port] || '';
+      want.disabled = busy;
+      want.addEventListener('input', function () { vt.want[p.port] = want.value; });
+      // Enter in the field asks as the button does. The question opens when the key is let go, and a key held
+      // down is not taken again: the press that opens the question must never be the one that answers it.
+      want.addEventListener('keydown', function (e) {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        if (!e.repeat && !btn.disabled) vt.enter = String(p.port);
+      });
+      want.addEventListener('keyup', function (e) {
+        if (e.key !== 'Enter' || vt.enter !== String(p.port)) return;
+        vt.enter = '';
+        e.preventDefault();
+        if (!btn.disabled) startTest(p, btn);
+      });
+      if (held && String(held.port) === String(p.port) && !busy) held.el = want;
+      var card = h('div', { class: 'card vt-card' }, h('div', { class: 'vt-top' }, h('span', { class: 'prov-name', text: p.name }),
+        h('span', { class: 'vt-go' }, want, btn)));
       if (mine) {
         var step = (t.step === 'pending' && t.note) ? t.note : (VT_STEP[t.step] || t.step);
         if (t.step === 'streaming' && t.channel) {
@@ -1536,6 +1583,7 @@
         }
         if (t.tried && t.tried.length) card.appendChild(h('p', { class: 'vt-note', text: 'Did not play, so another was picked: ' + t.tried.join(', ') + '.' }));
         if (t.note && t.step !== 'pending') card.appendChild(h('p', { class: 'vt-note', text: t.note }));
+        if (t.want && t.channel && t.matched > 1) card.appendChild(h('p', { class: 'vt-note', text: t.matched + ' channels have \u201c' + t.want + '\u201d in their names. The first one by number was used: ' + (t.channel_name || 'channel') + ' (#' + t.channel + ').' }));
         if (t.step === 'done') {
           card.appendChild(h('p', { class: 'vt-verdict', 'data-v': t.verdict, text: VT_VERDICT[t.verdict] || '' }));
           var ul = h('ul', { class: 'vt-checks' });
@@ -1543,11 +1591,17 @@
             ul.appendChild(h('li', null, h('i', { class: 'vt-mark', 'data-l': c.level }), h('div', null, h('b', { text: c.name }), h('span', { text: c.text }))));
           });
           card.appendChild(ul);
-          card.appendChild(h('p', { class: 'vt-note', text: 'Channel: ' + (t.channel_name || '') + ' (#' + t.channel + ') of ' + t.channels + ', ' + t.mb + ' MB in ' + Math.round(t.elapsed) + ' s.' }));
+          card.appendChild(h('p', { class: 'vt-note', text: 'Channel: ' + (t.channel_name || '') + ' (#' + t.channel + ') of ' + t.channels + (t.want ? ', the channel asked for' : ', picked at random') + ', ' + t.mb + ' MB in ' + Math.round(t.elapsed) + ' s.' }));
+          if (String(vt.want[p.port] || '') === String(t.channel)) card.appendChild(h('p', { class: 'vt-note', text: 'The field next to the button now holds this channel\u2019s number: press Run the test to test the same channel again, or clear the field for one picked at random.' }));
+          if (t.verdict !== 'failed') card.appendChild(h('p', { class: 'vt-note', text: 'This is what one channel did on its way through your VPN. The test cannot see the provider without the VPN, so a weak result can be the provider, the channel or the VPN: the same weak spot on several channels points to the VPN.' }));
         }
       }
       root.appendChild(card);
     });
+    if (held && held.el) {
+      held.el.focus();
+      try { held.el.setSelectionRange(held.from, held.to); } catch (e) { /* (not every browser) */ }
+    }
   }
 
   // ---------- routing ----------

@@ -255,6 +255,8 @@ h2 { font-size: 15px; font-weight: 620; letter-spacing: -.01em; }
 .vt-intro li { margin-top: 4px; }
 .vt-card { padding: 18px 20px 16px; margin-bottom: 14px; }
 .vt-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.vt-go { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.vt-want { width: 170px; max-width: 46vw; }
 .vt-step { margin-top: 12px; font-size: 14px; color: var(--text-2); }
 .vt-bar { margin-top: 10px; height: 6px; border-radius: 3px; background: var(--well); overflow: hidden; }
 .vt-bar span { display: block; height: 100%; background: var(--accent); transition: width .5s var(--ease); }

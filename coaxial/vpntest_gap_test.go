@@ -57,7 +57,7 @@ func TestVPNTestReadsThroughANormalGap(t *testing.T) {
 		vtNow = nil
 		vtMu.Unlock()
 	}()
-	if why, ok := vtStart(f.port); !ok {
+	if why, ok := vtStart(f.port, ""); !ok {
 		t.Fatalf("the test did not start: %s", why)
 	}
 	var st *vtResult

@@ -449,6 +449,16 @@ TestUpdateNowThatGetsNothingLeavesTheVPN 0.11
 TestVPNEnv 0.00
 TestVPNLeavesNothingBehind 0.35
 TestVPNReconnectSeenByItsInterface 0.00
+TestVPNTestAReadThatEndsOnAStallIsAProblem 38.19
+TestVPNTestLauncherPassesTheChannelOn 0.12
+TestVPNTestLongSilencesAreAProblem 0.06
+TestVPNTestNoHeadStartSlowLineAndLateLump 0.05
+TestVPNTestPausesLongerThanTheHeadStart 0.05
+TestVPNTestPingsAServerNamedInTheSettings 0.00
+TestVPNTestPlaysTheChannelAskedFor 10.24
+TestVPNTestRealRunWithNoHeadStartIsGood 0.06
+TestVPNTestVerdictWordsAndLevels 0.00
+TestVPNTestWatchedChannelIsGood 0.09
 TestVRChosenServerDroppedOnlyAfterTwoMinutesDown 140.18
 TestVRChosenServerKeptWhileVideoStillFlows 170.24
 TestVRDropChoiceLooksAgainAfterWaitingForTheLauncher 0.60
