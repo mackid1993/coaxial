@@ -268,10 +268,21 @@ func (l *launcher) pickStatus() map[string]any {
 	if l.better != nil {
 		st["better"] = map[string]any{"name": l.better.Name, "why": l.betterWhy, "median_ms": l.better.Median, "ready": l.betterReady()}
 	}
-	if to := l.better; to != nil || l.rival != nil { // where "Switch now" would go
-		if to == nil {
+	// Where "Switch now" would go. Not offered when the best other server only ties the one in use (as good by the
+	// same rule that keeps the VPN where it is): the page showed "Switch now" for a server 0.0 ms quicker.
+	to := l.better
+	if to == nil && l.rival != nil {
+		var cur *probeResult
+		for i := range l.probeList {
+			if l.probeList[i].env == l.pick.Env {
+				cur = &l.probeList[i]
+			}
+		}
+		if !asGood(cur, l.rival) {
 			to = l.rival
 		}
+	}
+	if to != nil {
 		st["switch_to"] = to.Name
 	}
 	if l.pickBusy && (l.better != nil || l.rival != nil) {
