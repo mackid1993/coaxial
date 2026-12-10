@@ -37,21 +37,39 @@ func TestBetterWhyEveryCase(t *testing.T) {
 	for name, c := range map[string]struct {
 		best, cur *probeResult
 		chosen    bool
-		move      bool
+		checks    int  // full checks, all alike
+		move      bool // ...after which the VPN is to move
 	}{
-		"nothing pinged":         {nil, cur, true, false},
-		"best is bad":            {&probeResult{env: "e2", Bad: true}, cur, true, false},
-		"best is losing pings":   {&probeResult{env: "e2", lossy: true}, cur, true, false},
-		"nothing chosen yet":     {&probeResult{env: "e2", Median: 5}, cur, false, true},
-		"the one in use unknown": {&probeResult{env: "e2", Median: 5}, nil, true, true},
-		"best is the one in use": {&probeResult{env: "e1", Median: 30}, cur, true, false},
-		"a tie":                  {&probeResult{env: "e2", Median: 29}, cur, true, false},
-		"in use losing pings":    {&probeResult{env: "e2", Median: 40}, &probeResult{Name: "cur", env: "e1", Median: 30, Bad: true, Loss: 8}, true, true},
-		"15 ms quicker":          {&probeResult{env: "e2", Median: 14}, cur, true, true},
-		"quicker but not enough": {&probeResult{env: "e2", Median: 20}, cur, true, false},
+		"nothing pinged":                    {nil, cur, true, 1, false},
+		"best is losing pings":              {&probeResult{env: "e2", Loss: 10, lossy: true}, cur, true, 4, false},
+		"nothing chosen yet":                {&probeResult{env: "e2", Median: 5}, cur, false, 1, true},
+		"the one in use unknown, one check": {&probeResult{env: "e2", Median: 5}, nil, true, 1, false},
+		"the one in use unknown, two":       {&probeResult{env: "e2", Median: 5}, nil, true, 2, true},
+		"best is the one in use":            {&probeResult{env: "e1", Median: 30}, cur, true, 4, false},
+		"a tie":                             {&probeResult{env: "e2", Median: 29}, cur, true, 4, false},
+		"under a tenth quicker":             {&probeResult{env: "e2", Median: 27.5}, cur, true, 4, false},
+		"in use losing pings, one check":    {&probeResult{env: "e2", Median: 40}, &probeResult{Name: "cur", env: "e1", Median: 30, lossy: true, Loss: 8}, true, 1, false},
+		"in use losing pings, two checks":   {&probeResult{env: "e2", Median: 40}, &probeResult{Name: "cur", env: "e1", Median: 30, lossy: true, Loss: 8}, true, 2, true},
+		"clearly quicker, two checks":       {&probeResult{env: "e2", Median: 20}, cur, true, 2, false},
+		"clearly quicker, three checks":     {&probeResult{env: "e2", Median: 20}, cur, true, 3, true},
+		"fewer lost pings, three checks":    {&probeResult{env: "e2", Median: 30}, &probeResult{Name: "cur", env: "e1", Median: 30, Loss: 3.4}, true, 3, true},
+		"one stray ping is not a real gap":  {&probeResult{env: "e2", Median: 30}, &probeResult{Name: "cur", env: "e1", Median: 30, Loss: 1.7}, true, 4, false},
 	} {
-		if got := betterWhy(c.best, c.cur, c.chosen); (got != "") != c.move {
-			t.Errorf("%s: %q, want a move %v", name, got, c.move)
+		b, inUse, v := newBook("fakevpn"), "", roundVerdict{}
+		var got []probeResult
+		for _, p := range []*probeResult{c.cur, c.best} {
+			if p != nil && (len(got) == 0 || got[0].env != p.env) {
+				got = append(got, *p)
+			}
+		}
+		if c.chosen {
+			inUse = "e1"
+		}
+		for i := 0; i < c.checks; i++ {
+			v = b.round("k", got, inUse, time.Time{}, nil, time.Now(), true)
+		}
+		if v.ready != c.move || v.text == "" {
+			t.Errorf("%s: %q (ready %v), want a move %v", name, v.text, v.ready, c.move)
 		}
 	}
 }

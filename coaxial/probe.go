@@ -1,9 +1,11 @@
-// Ranking the VPN servers by ping. Every server that fits the settings is pinged from outside the tunnel,
+// Checking the VPN servers by ping. Every server that fits the settings is pinged from outside the tunnel,
 // the way the VPN's own packets go, so each one is measured as the VPN would reach it. Pinging needs no
-// connection to the servers, no login and almost no data (about 1 KB a server), so every server in the
-// places picked is pinged once an hour while nothing plays, and nothing is cut while that happens. The
-// VPN is moved to a better server by itself only once nothing has played for a while, or right away when
-// asked from the page. The pinging itself is pro-bing's (github.com/prometheus-community/pro-bing, MIT).
+// connection to the servers, no login and almost no data (about 6 KB a server), so every server in the
+// places picked is pinged every 3 hours once nothing has played for a while, and nothing is cut while that
+// happens. What each check found goes into the record of the servers, and the record decides whether the VPN
+// stays or moves (record.go has the score and the rule). The VPN is moved by itself only once nothing has
+// played for a while, or right away when asked from the page. The pinging itself is pro-bing's
+// (github.com/prometheus-community/pro-bing, MIT).
 package main
 
 import (
@@ -34,7 +36,6 @@ const (
 	probeMark     = 0xca6c                 // gluetun's mark for the VPN's own packets: they leave outside the tunnel
 	probeFloorFor = 24 * time.Hour         // a server's lowest ping over this long is taken as its distance
 	probeIdle     = 10 * time.Minute       // nothing playing for this long before the VPN is moved by itself (as long as quietSpell)
-	probeCloser   = 15.0                   // ms: a server that answers this much sooner, two rounds running, is better
 	probeBadLoss  = 5.0                    // percent of pings lost, two rounds running: the server is bad
 	probeSkipFor  = time.Hour              // a server that would not connect is left out this long
 	probeParallel = 1024                   // addresses pinged at once, at most (every server of a city in one go: a round takes as long as one server's pings)
@@ -52,6 +53,9 @@ type probeResult struct {
 	Floor  float64 `json:"floor_ms"`  // the lowest answer time over the last day: the distance
 	Busy   float64 `json:"busy_ms"`   // median minus floor: time spent waiting at a busy server
 	Bad    bool    `json:"bad"`       // lost pings this round and the round before
+	Score  float64 `json:"score"`     // its score in the record of the servers (record.go; lower is better)
+	Rank   int     `json:"rank"`      // ...and its place by it among the servers of the last check
+	Smooth float64 `json:"smooth_ms"` // ...and its answer time smoothed over the checks
 	env    string
 	lossy  bool
 }
@@ -73,8 +77,8 @@ func rankProbes(list []probeResult) {
 	})
 }
 
-// asGood: cur is as good as best (the same loss step and within probeTieMS): it stays, and it is what the page
-// shows as best, so servers that only differ by the noise of a round never take turns at the top.
+// asGood: cur is as good as best in the last check (the same loss step and within probeTieMS): it is what the
+// page shows as best then, so servers that only differ by the noise of a check never take turns at the top.
 func asGood(cur, best *probeResult) bool {
 	return cur != nil && best != nil && !cur.Bad && cur.lossStep() <= best.lossStep() && cur.Median-best.Median < probeTieMS
 }
@@ -276,6 +280,7 @@ func (l *launcher) probeRound(all bool) {
 		return
 	}
 	l.probing = true
+	quietRound, byPage := l.probeQuiet, l.probePage
 	l.mu.Unlock()
 	defer func() { l.mu.Lock(); l.probing = false; l.mu.Unlock() }()
 	env := s.vpnEnv()
@@ -291,8 +296,9 @@ func (l *launcher) probeRound(all bool) {
 	l.mu.Lock()
 	if l.probeKey != key { // other settings: what was learned about the old places no longer counts
 		l.probeKey, l.probeList, l.probeAt, l.better, l.betterWhy, l.betterRuns = key, nil, time.Time{}, nil, "", 0
-		l.probeFloor, l.probeLossy = nil, nil
+		l.probeFloor, l.probeLossy, l.betterGo, l.rival, l.stayText = nil, nil, false, nil, ""
 	}
+	l.pickSyncL(env["VPN_SERVICE_PROVIDER"], key) // (the server kept for these settings, when they were away for a while)
 	inUse := ""
 	if l.pick.Key == key {
 		inUse = l.pick.Env
@@ -340,104 +346,61 @@ func (l *launcher) probeRound(all bool) {
 			Msg("background: VPN server ping round stopped: something started to play (it runs again after a quiet spell)")
 		return
 	}
-	{
-		answered := 0
-		for _, p := range got {
-			if p.Loss < 100 {
-				answered++
-			}
-		}
-		e := lg.Debug()
-		if answered == 0 {
-			e = lg.Warn()
-		}
-		e.Int("servers", len(cands)).Int("answered", answered).Int("pings_each", count).Bool("all", all).
-			Int64("ms", time.Since(began).Milliseconds()).Msg("background: VPN server ping round")
-	}
+	took, now := time.Since(began), time.Now()
 	l.mu.Lock()
-	defer l.mu.Unlock()
+	b := l.bookL(env["VPN_SERVICE_PROVIDER"])
+	v := b.roundBy(key, got, inUse, l.pickSince(key), skip, now, all, byPage)
 	if all {
-		l.probeList, l.probeAt = got, time.Now()
-	} else if len(got) == 1 { // the one in use: its line in the last full round is brought up to date
+		l.probeList, l.probeAt, l.probeAnswered, l.probeTook = v.list, now, v.answered, took
+		b.Rounds[len(b.Rounds)-1].Took, b.Rounds[len(b.Rounds)-1].Asked = round1(took.Seconds()), !quietRound
+	} else if len(v.list) == 1 { // the one in use: its line in the last full round is brought up to date
 		for i := range l.probeList {
-			if l.probeList[i].env == got[0].env {
-				l.probeList[i] = got[0]
+			if l.probeList[i].env == v.list[0].env {
+				l.probeList[i] = v.list[0]
 			}
 		}
-		rankProbes(l.probeList)
 	}
-	var cur, best *probeResult
-	for i := range l.probeList {
-		p := &l.probeList[i]
-		if p.env == inUse {
-			cur = p
-		}
-		if best == nil && !skip[p.Name] {
-			best = p
+	l.better, l.betterWhy, l.betterGo, l.rival, l.stayText, l.betterRuns = nil, "", false, nil, v.text, 0
+	if v.better != nil {
+		l.better, l.betterWhy, l.betterGo, l.betterRuns = v.better.asResult(), v.why, v.ready, aheadCount(v.better.Ahead)
+	}
+	if v.rival != nil {
+		l.rival = v.rival.asResult()
+	}
+	line := fmt.Sprintf("%d of %d servers answered in %.0f s", v.answered, len(got), took.Seconds())
+	if v.cur != nil {
+		line += fmt.Sprintf("; %s ranks %d of %d (%.1f ms, %.0f%% of pings lost, score %.1f)", v.cur.Name, v.cur.Rank, len(v.list), v.cur.Median, v.cur.Loss, v.cur.Score)
+	}
+	l.mu.Unlock()
+	if all { // one plain line per check: the evidence of what the checks found and why the VPN stayed or moved
+		if v.answered == 0 {
+			warn("VPN server check: %s; %s", line, v.text)
+		} else {
+			say("VPN server check: %s; %s", line, v.text)
 		}
 	}
-	why := betterWhy(best, cur, inUse != "")
-	switch {
-	case why == "":
-		l.better, l.betterWhy, l.betterRuns = nil, "", 0
-	case l.better != nil && l.better.env == best.env:
-		b := *best
-		l.better, l.betterWhy = &b, why
-		if all {
-			l.betterRuns++
-		}
-	default:
-		b := *best
-		l.better, l.betterWhy, l.betterRuns = &b, why, 1
-	}
+	l.saveBook()
 }
 
-// betterWhy: why best should replace the server in use ("" when it should not). chosen: a server was chosen
-// for these settings (else gluetun picked one at random and any healthy one is better than not knowing).
-func betterWhy(best, cur *probeResult, chosen bool) string {
-	switch {
-	case best == nil || best.Bad || best.lossy:
-		return ""
-	case !chosen || cur == nil:
-		return "no server is chosen yet for these settings"
-	case best.env == cur.env || asGood(cur, best):
-		return ""
-	case cur.Bad:
-		return fmt.Sprintf("%s has been losing pings (%.0f%% in the last round)", cur.Name, cur.Loss)
-	case cur.Median-best.Median >= probeCloser:
-		return fmt.Sprintf("it answers in %.0f ms, %s in %.0f ms", best.Median, cur.Name, cur.Median)
-	}
-	return ""
-}
-
-// betterReady: a better server is known and sure enough to move to by itself: it is the first choice for
-// these settings, the one in use is losing pings, or it has been clearly better for two full rounds.
-func (l *launcher) betterReady() bool {
-	if l.better == nil {
-		return false
-	}
-	cur := l.pick.Key == l.probeKey && l.pick.Env != ""
-	if !cur {
-		return true
-	}
-	for _, p := range l.probeList {
-		if p.env == l.pick.Env && p.Bad {
-			return true
-		}
-	}
-	return l.betterRuns >= 2
-}
+// betterReady: a better server is known and the stay/move rule (record.go) says to move to it at the next
+// chance: it is the first choice for these settings, the one in use is losing pings, or it has been clearly
+// better in enough checks and the one in use has had its day.
+func (l *launcher) betterReady() bool { return l.better != nil && l.betterGo }
 
 // switchServer moves the VPN to the better server. asked: from the page's button, which goes on even if
 // something is playing (the page said what that costs). If the new server does not connect, the VPN goes
 // back to the one before and the new one is left out for a while.
 func (l *launcher) switchServer(asked bool) {
 	l.mu.Lock()
-	if l.pickBusy || l.vtBusy || l.better == nil || l.set == nil { // (never under a VPN test)
+	to, why := l.better, l.betterWhy
+	if to == nil && asked && l.rival != nil { // (the page's button: the best of the record, whatever the rule says)
+		to, why = l.rival, "it scores best in the record of the servers, and the move was asked for"
+	}
+	if l.pickBusy || l.vtBusy || to == nil || l.set == nil { // (never under a VPN test)
 		l.mu.Unlock()
 		return
 	}
-	b, why, s, prev, n := *l.better, l.betterWhy, l.set, l.pick, len(l.probeList)
+	b, s, prev, n := *to, l.set, l.pick, len(l.probeList)
 	l.pickBusy = true
 	l.mu.Unlock()
 	defer func() { l.mu.Lock(); l.pickBusy = false; l.mu.Unlock() }()
@@ -459,6 +422,7 @@ func (l *launcher) switchServer(asked bool) {
 		say("VPN server: moving to %s: %s", b.Name, why)
 		mayStop = quietNow // (looked at again right before the VPN is stopped: the registry may have been asked through it first)
 	}
+	l.playTick(true) // (what was carried so far belongs to the server being left; asked locally)
 	l.mu.Lock()
 	l.pickTry = b.env
 	l.mu.Unlock()
@@ -476,16 +440,28 @@ func (l *launcher) switchServer(asked bool) {
 			l.probeSkip = map[string]time.Time{}
 		}
 		l.probeSkip[b.Name] = time.Now()
-		l.pickTry, l.better, l.betterWhy, l.betterRuns = "", nil, "", 0
+		l.pickTry, l.better, l.betterWhy, l.betterRuns, l.betterGo, l.rival = "", nil, "", 0, false, nil
+		l.stayText = fmt.Sprintf("stays: %s did not connect within %.0f s, so the VPN went back; it is left out for an hour", b.Name, switchWait.Seconds())
+		book := l.bookL(s.vpnEnv()["VPN_SERVICE_PROVIDER"])
+		if c := book.Choices[key]; c != nil {
+			c.note("", prev.Name, prev.Name, b.Name+" did not connect; the VPN went back")
+		}
+		if t := book.by[b.env]; t != nil { // (after its hour left out it must be ahead in 3 of 4 checks again)
+			t.Ahead = ""
+		}
 		l.mu.Unlock()
 		l.apply()
+		l.saveBook()
 		return
 	}
 	p := picked{Key: key, Env: b.env, Name: b.Name, Of: n, At: time.Now().UTC().Format(time.RFC3339), Median: b.Median, Loss: b.Loss}
 	l.mu.Lock()
-	l.pick, l.pickAt, l.pickTry, l.better, l.betterWhy, l.betterRuns = p, time.Now(), "", nil, "", 0
+	l.pick, l.pickAt, l.pickTry, l.better, l.betterWhy, l.betterRuns, l.betterGo, l.rival = p, time.Now(), "", nil, "", 0, false, nil
+	l.stayText = fmt.Sprintf("stays: it moved to %s at the last check (%s)", b.Name, why)
+	l.bookL(s.vpnEnv()["VPN_SERVICE_PROVIDER"]).choose(key, b.env, b.Name, why, n, time.Now())
 	l.mu.Unlock()
-	writeWhole(pickFile(l.dir), p)
+	os.Remove(pickFile(l.dir)) // (an older build's file: the record holds the choice now)
+	l.saveBook()
 	say("VPN server: now on %s (%.0f ms, %.0f%% of pings lost), the best of %d servers pinged", b.Name, b.Median, b.Loss, n)
 }
 
@@ -509,9 +485,9 @@ func (l *launcher) probeTick(quiet time.Duration) {
 		return
 	}
 	l.mu.Lock()
-	l.probeQuiet = !asked
+	l.probeQuiet, l.probePage = !asked, asked
 	l.mu.Unlock()
-	defer func() { l.mu.Lock(); l.probeQuiet = false; l.mu.Unlock() }()
+	defer func() { l.mu.Lock(); l.probeQuiet, l.probePage = false, false; l.mu.Unlock() }()
 	if pickKey(s.vpnEnv()) == "" {
 		l.pickDrop()
 		return
@@ -536,13 +512,12 @@ func (l *launcher) probeTick(quiet time.Duration) {
 	}
 }
 
-// pickDrop: a server is named in the settings now (or no city is): the one Coaxial chose is dropped.
+// pickDrop: a server is named in the settings now (or no city is): the one Coaxial chose is not used. It stays
+// in the record of the servers, under the settings it was chosen for, and is used again when they come back
+// (pickSyncL); gluetun is the judge of whether it still exists (dropPin).
 func (l *launcher) pickDrop() {
 	l.mu.Lock()
-	had := l.pickTry != "" || l.pick.Env != "" || l.better != nil
-	l.pick, l.pickTry, l.better, l.betterWhy, l.betterRuns, l.probeList, l.probeKey = picked{}, "", nil, "", 0, nil, ""
+	l.pick, l.pickAt, l.pickTry, l.better, l.betterWhy, l.betterRuns, l.probeList, l.probeKey = picked{}, time.Time{}, "", nil, "", 0, nil, ""
+	l.betterGo, l.rival, l.stayText = false, nil, ""
 	l.mu.Unlock()
-	if had {
-		os.Remove(pickFile(l.dir))
-	}
 }

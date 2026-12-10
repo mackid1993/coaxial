@@ -48,10 +48,11 @@ var wgPorts = map[string]uint16{"airvpn": 1637, "fastestvpn": 51820, "ivpn": 582
 var wgAddresses = map[string]string{"nordvpn": "10.5.0.2/32", "protonvpn": "10.2.0.2/32"}
 
 const (
-	defaultMTU  = 1320             // gluetun's packet size in Coaxial (gluetunEnv): what the path is known to carry
-	deadMove    = time.Minute      // no data through the tunnel and no test connection through it for this long: another server
-	healthKeep  = 10 * time.Second // a health answer is kept this long
-	rxFresh     = 15 * time.Second // data came through this recently: the tunnel works, no test connection is made
+	defaultMTU  = 1320              // gluetun's packet size in Coaxial (gluetunEnv): what the path is known to carry
+	deadMove    = time.Minute       // no data through the tunnel and no test connection through it for this long: another server
+	healthKeep  = 10 * time.Second  // a health answer is kept this long
+	rxFresh     = 15 * time.Second  // data came through this recently: the tunnel works, no test connection is made
+	hsFresh     = 180 * time.Second // a handshake this recent: the tunnel works (WireGuard drops keys older than this)
 	dialTimeout = 30 * time.Second
 )
 
@@ -458,9 +459,47 @@ func listenUnix(path string) (net.Listener, error) {
 	return ln, nil
 }
 
-// healthy: the tunnel works. Data that came through it in the last seconds says so; otherwise one test
-// connection through it (to HEALTH_TARGET_ADDRESS, as gluetun's health check, else 1.1.1.1:443), its answer
-// kept healthKeep. While video flows nothing extra is sent.
+// tunnelGate: what the proxy part says about rule 1's quiet spell. answered: it did; playing: something plays
+// now; quiet: nothing has for quietSpell, the time after its start included.
+type tunnelGate struct{ answered, playing, quiet bool }
+
+// askGate: the proxy part's word (a variable for the tests). The proxy part runs only once the VPN is up, so no
+// answer means nothing can be playing through it yet.
+var askGate = func() tunnelGate {
+	var in struct {
+		Playing []any
+		Quiet   *float64 `json:"quiet_s"`
+	}
+	data, ok := askProxy("/playing", 2*time.Second)
+	if !ok || json.Unmarshal(data, &in) != nil {
+		return tunnelGate{}
+	}
+	playing := len(in.Playing) > 0
+	return tunnelGate{answered: true, playing: playing, quiet: !playing && in.Quiet != nil && *in.Quiet >= quietSpell.Seconds()}
+}
+
+// healthJudge: rule 1's verdict on the tunnel. good: it works, judged without sending anything; probe: a test
+// connection may be sent through it. Neither: no verdict (silence while something plays or the quiet spell
+// runs is no failure, and nothing of Coaxial's own goes through the tunnel then). While something plays or
+// the spell runs, the tunnel is judged only by WireGuard's own counters: data arriving, or a handshake under
+// hsFresh old.
+func healthJudge(now, rxAt, handshake time.Time, g tunnelGate) (good, probe bool) {
+	if handshake.IsZero() {
+		return false, !g.answered || g.quiet
+	}
+	if now.Sub(rxAt) < rxFresh {
+		return true, false
+	}
+	if !g.answered || g.quiet {
+		return false, true
+	}
+	return now.Sub(handshake) < hsFresh, false
+}
+
+// healthy: the tunnel works. Data that came through it in the last seconds says so; otherwise, only once nothing
+// has played for the quiet spell (rule 1), one test connection through it (to HEALTH_TARGET_ADDRESS, as
+// gluetun's health check, else 1.1.1.1:443), its answer kept healthKeep. Until then WireGuard's own counters
+// are the only judge (healthJudge): nothing extra is sent while anything plays or the spell runs.
 func (v *vpnPart) healthy() (bool, string) {
 	t := v.cur.Load()
 	if t == nil {
@@ -472,15 +511,19 @@ func (v *vpnPart) healthy() (bool, string) {
 	if rx != v.lastRx {
 		v.lastRx, v.rxAt = rx, now
 	}
-	fresh := now.Sub(v.rxAt) < rxFresh && !hs.IsZero()
+	rxAt := v.rxAt
 	cached := now.Sub(v.probeAt) < healthKeep
 	ok := v.probeOK
 	v.mu.Unlock()
-	if fresh {
+	good, probe := healthJudge(now, rxAt, hs, askGate())
+	if good {
 		v.mu.Lock()
 		v.goodAt = now
 		v.mu.Unlock()
 		return true, ""
+	}
+	if !probe {
+		return true, "" // (no verdict: nothing sent, and the tunnel is not counted as working either, see watch)
 	}
 	if !cached {
 		target := or(strings.TrimSpace(v.env["HEALTH_TARGET_ADDRESS"]), "1.1.1.1:443")
@@ -516,6 +559,9 @@ func (v *vpnPart) watch() {
 		dead := time.Since(v.goodAt) > deadMove
 		v.mu.Unlock()
 		if !dead {
+			continue
+		}
+		if g := askGate(); g.answered && g.playing { // (rule 1: no move under what plays; looked at right before)
 			continue
 		}
 		old := v.cur.Load()

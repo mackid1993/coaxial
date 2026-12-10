@@ -43,6 +43,8 @@ type mendControl struct {
 	refused int
 	onStart func()
 	broken  func() // set: every request is handed to it and answered 500 (a control page that does not do it)
+	where   string // gluetun's record of its public address, as GET /v1/publicip/ip answers ("": this gluetun has no such route, 404)
+	wheres  int    // how often that record was asked for
 }
 
 func mendControlPage(t *testing.T, key func() string) *mendControl {
@@ -61,7 +63,7 @@ func mendControlPage(t *testing.T, key func() string) *mendControl {
 			w.WriteHeader(500)
 			return
 		}
-		if r.URL.Path != "/v1/vpn/status" {
+		if r.URL.Path != "/v1/vpn/status" && (r.URL.Path != "/v1/publicip/ip" || c.where == "") {
 			c.mu.Unlock()
 			w.WriteHeader(404)
 			return
@@ -70,6 +72,17 @@ func mendControlPage(t *testing.T, key func() string) *mendControl {
 			c.refused++
 			c.mu.Unlock()
 			w.WriteHeader(401)
+			return
+		}
+		if r.URL.Path == "/v1/publicip/ip" { // (as gluetun: the record of its last look-up, one line of JSON)
+			where := c.where
+			c.wheres++
+			c.mu.Unlock()
+			if r.Method != "GET" {
+				w.WriteHeader(405)
+				return
+			}
+			io.WriteString(w, where+"\n")
 			return
 		}
 		var in struct {

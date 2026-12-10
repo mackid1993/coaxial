@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,7 +49,7 @@ func cvgStandInVPN(t *testing.T, l *launcher) {
 	})
 }
 
-// A move to a server that connects: it is the server chosen from then on, kept in pick.json for the next start,
+// A move to a server that connects: it is the server chosen from then on, kept in the record for the next start,
 // named to the VPN program, and the log says where the VPN is now.
 func TestCovGSwitchThatConnects(t *testing.T) {
 	cvgPings(t, map[string]float64{"192.0.2.1": 6, "192.0.2.2": 5, "192.0.2.3": 7})
@@ -71,10 +70,8 @@ func TestCovGSwitchThatConnects(t *testing.T) {
 	if try != "" || better != nil || !running || !strings.Contains(env, "SERVER_NAMES=NY#2") {
 		t.Errorf("after the move: trying %q, better %+v, VPN running %v, named to it %v", try, better, running, strings.Contains(env, "SERVER_NAMES=NY#2"))
 	}
-	var kept picked
-	data, _ := os.ReadFile(pickFile(l.dir))
-	if json.Unmarshal(data, &kept); kept != p {
-		t.Errorf("pick.json holds %s, want %+v", data, p)
+	if kept := recSavedChoice(l.dir, "fakevpn", p.Key); kept != p.Env { // (the record of the servers, where pick.json was)
+		t.Errorf("the record holds %q as the server chosen, want %q", kept, p.Env)
 	}
 	if got := linesWith(b.String(), "VPN server: now on NY#2 (5 ms, 0% of pings lost), the best of 3 servers pinged"); len(got) != 1 {
 		t.Errorf("the log says where the VPN is now %d times, want once", len(got))

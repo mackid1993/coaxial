@@ -223,7 +223,7 @@ func socksInside(w http.ResponseWriter, r *http.Request) {
 	case "/healthz":
 		answer(w, 200, "", "ok\n")
 	case "/playing":
-		data, _ := json.Marshal(map[string]any{"playing": socksPlaying(), "video_s": socksIdle()})
+		data, _ := json.Marshal(map[string]any{"playing": socksPlaying(), "video_s": socksIdle(), "quiet_s": quietFor()})
 		answer(w, 200, "application/json", string(data))
 	case "/status":
 		st := statusData()      // the exit address and the ping only: where connections go is never shown on the page
@@ -235,7 +235,7 @@ func socksInside(w http.ResponseWriter, r *http.Request) {
 			say("SOCKS5: the VPN reconnected on a new link; %d open connection(s) closed so their apps connect again at once", n)
 		}
 		insideStatus(w, r)
-	case "/log-level":
+	case "/log-level", "/exit-address":
 		insideStatus(w, r)
 	default:
 		answer(w, 404, "", "")

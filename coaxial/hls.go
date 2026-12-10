@@ -836,6 +836,7 @@ func forgetIdle() { // (mu held)
 	for k, row := range hlsRows {
 		if now-row.last > row.keep() {
 			delete(hlsRows, k)
+			stampPlayed(row.last + row.keep()) // (it counted as playing until then, see playingNow)
 		}
 	}
 }
@@ -992,6 +993,7 @@ func (f *front) keepLive(key, target, who, id, seen string, want what, data []by
 	} else {
 		hlsRows[who+" "+f.base+" "+id] = &hlsRow{first: now, last: now, who: who, id: id, provider: f.base, port: f.port}
 	}
+	stampPlayed(now)
 }
 
 // catchUpRead: device who asked for a piece of a catch-up watched as HLS (a session kept by keepDirect). Its
@@ -1008,6 +1010,7 @@ func (f *front) catchUpRead(who, id string) {
 	}
 	row := &hlsRow{first: now, last: now, who: who, id: id, provider: f.base, port: f.port, catchUp: true}
 	hlsRows[rk] = row
+	stampPlayed(now)
 	lg.Info().Str("device", who).Str("channel", id).Str("provider", f.name).
 		Msgf("%s started reading catch-up of channel %s as HLS (%s)", who, id, hostOf(f.base))
 	go func() { // (looks again when the row would be over, and every few seconds until then)
@@ -1017,6 +1020,7 @@ func (f *front) catchUpRead(who, id string) {
 			if left < 0 {
 				if hlsRows[rk] == row {
 					delete(hlsRows, rk)
+					stampPlayed(row.last + row.keep())
 				}
 				sent, took := row.bytes, row.last-row.first
 				mu.Unlock()
@@ -1235,6 +1239,7 @@ func playlistRequest(w http.ResponseWriter, r *http.Request, rt *route) error {
 		} else {
 			hlsRows[rk] = &hlsRow{first: mono(), last: mono(), who: who, id: channelID(uri), provider: provider, port: port}
 		}
+		stampPlayed(mono())
 	}
 	t, said := hlsWho[who+" "+key]
 	hlsWho[who+" "+key] = mono()

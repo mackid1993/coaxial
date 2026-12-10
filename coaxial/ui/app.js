@@ -173,17 +173,20 @@
       if (!pickBtn.dataset.ready) { pickBtn.dataset.ready = '1'; pickBtn.querySelector('.ico').innerHTML = icon('refresh', 14); }
       var swBtn = $('#vpn-switch-go');
       if (!swBtn.dataset.ready) { swBtn.dataset.ready = '1'; swBtn.querySelector('.ico').innerHTML = icon('up', 14); }
-      var now = sv.now, b = sv.better, n = sv.count || 0;
+      var now = sv.now, b = sv.better, n = sv.count || 0, pl = sv.played;
       var ping = function (p) { return Math.round(p.median_ms) + ' ms' + (p.loss > 0 ? ', ' + Math.round(p.loss) + '% of pings lost' : ''); };
       setText($('#vpn-pick-text'), sv.switching ? 'Moving to ' + (sv.to || 'a better server') + '. Anything playing stops for a few seconds.'
         : sv.why_not === 'named' ? 'You named a server in Settings, so Coaxial uses that one and does not look for a better one.'
         : sv.why_not === 'city' ? 'Pick a city in Settings and Coaxial keeps you on the closest healthy server there. It does not do this for a whole country or region: there are too many servers.'
         : (sv.name ? 'Server ' + sv.name + (now ? ': ' + ping(now) : '') + (sv.at ? ', chosen ' + when(sv.at) : '') + '. ' : '')
-          + (sv.checked_at ? 'Pinged ' + plural(n, 'server') + ' in your cities ' + when(sv.checked_at) + (b || !sv.name ? '.' : sv.best === sv.name ? ', and this one is the best of them.' : ', and this one is among the best.')
-            : 'When nothing is playing, Coaxial pings every server in your cities every 3 hours and keeps you on the closest healthy one.')
-          + (b ? ' ' + b.name + ' looks better: ' + b.why + '. Coaxial moves there by itself once nothing has played for 10 minutes.' : ''));
+          + (sv.checked_at ? 'Last check ' + when(sv.checked_at) + ': ' + (sv.answered || 0) + ' of ' + plural(n, 'server') + ' in your cities answered'
+              + (sv.rank && sv.name ? ', and this one ranks ' + sv.rank + ' of ' + n + '.' : '.')
+              + (sv.decision ? ' Coaxial ' + sv.decision + '.' : '')
+            : 'When nothing is playing, Coaxial pings every server in your cities every 3 hours, keeps a record of them, and moves only when another server has been clearly better for a while.')
+          + (b && b.ready ? ' It moves by itself once nothing has played for 10 minutes.' : '')
+          + (pl && pl.hours > 0 ? ' While in use this server carried ' + pl.hours + ' hours of live video; delivery fell more than 2 seconds behind ' + plural(pl.behind_2s || 0, 'time') + ', and the longest wait for video was ' + Math.round(pl.longest_wait_s || 0) + ' seconds (a record only: it moves nothing).' : ''));
       pickBtn.hidden = !sv.possible; pickBtn.disabled = !!(sv.checking || sv.switching); pickBtn.classList.toggle('busy', !!sv.checking);
-      swBtn.hidden = !(sv.possible && b); swBtn.disabled = !!sv.switching; swBtn.classList.toggle('busy', !!sv.switching);
+      swBtn.hidden = !(sv.possible && sv.switch_to); swBtn.disabled = !!sv.switching; swBtn.classList.toggle('busy', !!sv.switching);
     }
     var text = '', state = 'ok';
     if (progBusy === 'update') { text = 'Updating. The VPN is reconnecting.'; state = 'new'; }
@@ -279,7 +282,7 @@
   }
   async function switchNow() {
     var sv = (st.data && st.data.vpn && st.data.vpn.server) || {}, b = sv.better || {};
-    if (!window.confirm('Move to ' + (b.name || 'the better server') + ' now? The VPN reconnects, so anything playing or recording stops for a few seconds.' +
+    if (!window.confirm('Move to ' + (sv.switch_to || b.name || 'the better server') + ' now? The VPN reconnects, so anything playing or recording stops for a few seconds.' +
       (sv.locked ? ' A provider here is locked to one address, so it may refuse new streams for a while after the move.' : ''))) return;
     try {
       var r = await api('POST', '/api/vpn/server/switch');
@@ -323,7 +326,16 @@
       flag.onload = function () { flag.hidden = false; };
       if (src) flag.src = src; else { flag.removeAttribute('src'); flag.hidden = true; }
     }
-    setText($('#vpn-ip'), vpn.up && vpn.ip ? vpn.ip : 'n/a');
+    // The address is the VPN program's own record where there is one; else Coaxial looks it up, and it measures
+    // the ping, only when nothing has played for a while. In between the last answer is shown, with its age.
+    var since = function (s) { s = Number(s) || 0; return s < 5400 ? Math.max(1, Math.round(s / 60)) + ' min ago' : Math.round(s / 3600) + ' h ago'; };
+    setText($('#vpn-ip'), vpn.up && vpn.ip ? vpn.ip : vpn.up ? 'not known yet' : 'n/a');
+    $('#vpn-ip').title = !vpn.up ? '' : !vpn.ip ? 'Coaxial looks the address up only when nothing has played for a while.'
+      : vpn.address_from === 'vpn' ? 'As the VPN program found it when it connected, ' + since(vpn.address_age_s) + '.'
+      : 'Looked up ' + since(vpn.address_age_s) + '. Looked up again only when nothing has played for a while.';
+    var ipOld = vpn.up && vpn.ip && vpn.address_from === 'lookup' && vpn.address_age_s >= 600;
+    setText($('#vpn-ip-age'), ipOld ? 'looked up ' + since(vpn.address_age_s) : ''); $('#vpn-ip-age').hidden = !ipOld;
+    $('#vpn-ip-age').title = ipOld ? 'Looked up again only when nothing has played for a while.' : '';
     var net = vpn.up && vpn.network ? String(vpn.network).replace(/^AS\d+\s+/, '') : '';
     setText($('#vpn-net'), net); $('#vpn-net').hidden = !net; $('#vpn-net').title = vpn.network || '';
     setText($('#vpn-sub'), !finding && vpn.up && place && net ? 'Your streams leave through ' + place + ', on ' + net + '.' : $('#vpn-sub').textContent);
@@ -331,6 +343,9 @@
     var hasPing = vpn.up && vpn.ping_ms != null;
     setText($('#vpn-ping'), hasPing ? String(Math.round(vpn.ping_ms)) : 'n/a');
     $('#vpn-ping-unit').hidden = !hasPing;
+    var pingOld = hasPing && vpn.ping_ms > 0 && vpn.ping_age_s >= 90;
+    setText($('#vpn-ping-age'), pingOld ? 'measured ' + since(vpn.ping_age_s) : ''); $('#vpn-ping-age').hidden = !pingOld;
+    $('#vpn-ping-age').title = pingOld ? 'The ping is measured only when nothing has played for a while.' : '';
     drawSpark();
 
     var devices = {};

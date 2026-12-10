@@ -298,7 +298,7 @@ func TestVRDropChoiceLooksAgainAfterWaitingForTheLauncher(t *testing.T) {
 		l := vrPicker(t, true)
 		vpn := vrRunningVPN(t, l, "")
 		os.MkdirAll(filepath.Dir(pickFile(l.dir)), 0o755)
-		writeWhole(pickFile(l.dir), l.pick)
+		recSaveChoice(l) // (the choice as kept: in the record of the servers, where pick.json was)
 		l.mu.Lock()
 		l.vpnKey += "picked " + l.pick.Env + "\n" // (as apply started it: on the server chosen)
 		l.vpnUp = false                           // the health check calls it down
@@ -312,7 +312,10 @@ func TestVRDropChoiceLooksAgainAfterWaitingForTheLauncher(t *testing.T) {
 			l.work.Unlock()
 		}()
 		dropped := l.dropChoice()
-		_, err := os.Stat(pickFile(l.dir))
+		var err error
+		if recSavedChoice(l.dir, "fakevpn", pickKey(l.set.vpnEnv())) == "" {
+			err = os.ErrNotExist
+		}
 		l.mu.Lock()
 		kept := l.pick.Env
 		l.mu.Unlock()

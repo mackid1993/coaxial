@@ -198,7 +198,7 @@ func TestRuntimeProgramFirstStartDownloadsAndSaysSo(t *testing.T) {
 	f := newFakeRegistry(t)
 	var open atomic.Bool
 	f.open = open.Load
-	rpImage(t, f, "latest")
+	rpImage(t, f, defaultGluetunVersion) // (no settings yet: the release Coaxial runs by default)
 	rpOpenVPN(t, map[string]string{"openvpn": "2.6.14"})
 	cvgRegistries(t, cvgRuns, f.reg())
 	oldEvery := retryEvery

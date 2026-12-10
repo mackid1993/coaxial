@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -107,23 +108,160 @@ func kept(name string, keep float64, ask func(context.Context) (any, error)) any
 	return k.value
 }
 
-func whereAmI() any { // what the internet sees, asked through the VPN (certificate checked)
-	return kept("where", 300, func(ctx context.Context) (any, error) {
-		r, err := fetch(ctx, "https://ipinfo.io/json", agentOf("curl/8"), opts{verify: true, wait: headerWait,
-			ask: &askLog{kind: "public address look-up", background: true}})
-		if err != nil {
-			return nil, err
+// ---- where the VPN comes out, and the ping to its server
+//
+// Rule 1: while something plays, nothing but the streams goes through the tunnel. A look-up of the exit address
+// is a web request through the tunnel, and a ping is three packets into it. The status page asked for both on
+// its own clock (the look-up every 5 minutes, playing or not), and a tool that polled the status all evening
+// had half of those look-ups land inside long silences of the live stream, two of them right before a spinner.
+//
+// So the address now comes from the VPN program's own record wherever that can be read: gluetun looks its
+// address up once when its tunnel comes up and keeps the answer, and the launcher reads that over gluetun's
+// control page inside the container and hands it over here (/exit-address). Nothing of Coaxial's goes through
+// the tunnel for it. Only where there is no such record (a native build, a control page the user set up
+// differently, a gluetun that does not answer the question) does Coaxial look the address up itself, and then
+// only under tunnelQuiet, never at the coming up of the VPN. The ping is made under tunnelQuiet too. In between, the page shows the last answer and how old it is.
+
+// whereHanded: the address in keptValues["where"] is the VPN program's own record, handed over by the launcher
+// (mu). While it is, Coaxial never looks the address up itself.
+var whereHanded bool
+
+// tunnelQuiet: rule 1's gate for what Coaxial itself sends through the tunnel for its pages. Nothing plays or
+// records right now, and nothing has for quietSpell, the time after a start included (a restart between two
+// channels is no quiet spell): the same wait as the account read's. "Nothing plays right now" alone let a
+// request out between two channels of a viewer changing channel, just as the next one tuned.
+func tunnelQuiet() bool {
+	if len(playingNow()) > 0 {
+		return false
+	}
+	if idle := socksIdle(); idle >= 0 && idle < socksBusy+quietSpell.Seconds() { // (SOCKS5 mode: an app's traffic is what plays)
+		return false
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return mono()-math.Max(lastPlayedAt(), quietFrom) >= quietSpell.Seconds()
+}
+
+// whereKnown: the exit address last learned (nil: not known), asking nobody.
+func whereKnown() any {
+	mu.Lock()
+	defer mu.Unlock()
+	if k := keptValues["where"]; k != nil {
+		return k.value
+	}
+	return nil
+}
+
+// whereAmI: what the internet sees, for the pages. It is the VPN program's record when the launcher handed
+// one over. Otherwise Coaxial's own look-up, made again when the last is 5 minutes old (a minute, while
+// nothing is known), and never unless tunnelQuiet: however old the answer, a page that asks while something
+// plays gets the last one.
+func whereAmI() any {
+	mu.Lock()
+	handed := whereHanded
+	mu.Unlock()
+	if handed || !tunnelQuiet() {
+		return whereKnown()
+	}
+	return kept("where", 300, lookUpAddress)
+}
+
+// lookUpAddress: Coaxial's own look-up of the exit address: one small web request through the VPN (certificate
+// checked). Its one caller, whereAmI, has looked at tunnelQuiet.
+func lookUpAddress(ctx context.Context) (any, error) {
+	r, err := fetch(ctx, "https://ipinfo.io/json", agentOf("curl/8"), opts{verify: true, wait: headerWait,
+		ask: &askLog{kind: "public address look-up", background: true}})
+	if err != nil {
+		return nil, err
+	}
+	data, err := readAll(r, 1<<20, 6)
+	if err != nil || r.StatusCode != 200 {
+		return nil, err
+	}
+	v, err := parseJSON(data)
+	if ip := pyStr(field(v, "ip")); err == nil && truthy(field(v, "ip")) {
+		sawAddress(ip)
+	}
+	return v, err
+}
+
+// addressHanded: the launcher's word about the exit address (/exit-address), sent when the VPN came up and
+// when this part was started.
+//
+//	record  the address as the VPN program recorded it ({"ip","city","region","country","org"}), or as this
+//	        part's own look-up found it before a restart of this part (own, learned age seconds ago); "" when
+//	        the launcher has none
+//	cameUp  the VPN just came up: what was known may be another tunnel's
+//
+// With no record, nothing is looked up here, not even when the VPN has just come up: a viewer back after a
+// reconnect met that look-up, and a tunnel that came up four times in 3 s made four (rule 1). The address stays
+// not known until tunnelQuiet lets whereAmI look it up.
+func addressHanded(record string, own bool, age float64, cameUp bool) {
+	v, err := parseJSON([]byte(record))
+	known := record != "" && err == nil && truthy(field(v, "ip"))
+	mu.Lock()
+	switch {
+	case known && own:
+		whereHanded = false
+		if k := keptValues["where"]; k == nil || k.value == nil {
+			keptValues["where"] = &keptValue{at: mono() - math.Max(0, age), value: v}
 		}
-		data, err := readAll(r, 1<<20, 6)
-		if err != nil || r.StatusCode != 200 {
-			return nil, err
+	case known:
+		whereHanded = true
+		keptValues["where"] = &keptValue{at: mono(), value: v}
+	default:
+		whereHanded = false
+		if cameUp {
+			delete(keptValues, "where")
 		}
-		v, err := parseJSON(data)
-		if ip := pyStr(field(v, "ip")); err == nil && truthy(field(v, "ip")) {
-			sawAddress(ip)
+	}
+	mu.Unlock()
+	if known && !own {
+		sawAddress(pyStr(field(v, "ip")))
+	}
+}
+
+// pingVPN: how the ping is made (a variable for the tests).
+var pingVPN = vpnPing
+
+// lastPing: the round trip to the VPN server for the pages, in ms, and how many seconds ago it was measured.
+// It is measured again when the last is 30 s old, only under tunnelQuiet (the packets go into the tunnel); wait:
+// the caller waits for a measurement that is under way.
+func lastPing(wait bool) (ms, age float64, ok bool) {
+	if tunnelQuiet() {
+		ask := func() {
+			kept("ping", 30, func(context.Context) (any, error) {
+				if ms, ok := pingVPN(); ok {
+					return ms, nil
+				}
+				return nil, errors.New("no answer")
+			})
 		}
-		return v, err
-	})
+		if wait {
+			ask()
+		} else {
+			go ask()
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if k := keptValues["ping"]; k != nil {
+		if ms, ok = k.value.(float64); ok {
+			age = mono() - k.at
+		}
+	}
+	return ms, age, ok
+}
+
+// ago: an age in plain words, for the pages.
+func ago(seconds float64) string {
+	switch {
+	case seconds < 90:
+		return "a moment ago"
+	case seconds < 5400:
+		return fmt.Sprintf("%d minutes ago", int(seconds/60+0.5))
+	}
+	return fmt.Sprintf("%d hours ago", int(seconds/3600+0.5))
 }
 
 var lastIP string // the public address last seen (mu; "" after the launcher said the VPN came back up)
@@ -211,7 +349,7 @@ func account(port string, wait time.Duration) map[string]any {
 	// waits until nothing has played for quietSpell, as the launcher's timed work does. The first read after
 	// a start waits too (a restart between two channels is no quiet spell): until then the page shows the
 	// provider as not checked, or up while it serves video.
-	quiet := mono()-math.Max(lastPlayed, quietFrom) >= quietSpell.Seconds()
+	quiet := mono()-math.Max(lastPlayedAt(), quietFrom) >= quietSpell.Seconds()
 	if !busy && quiet && st.task == nil && mono()-st.tried >= every {
 		st.tried, st.task = mono(), make(chan struct{})
 		go func(done chan struct{}) {
@@ -517,22 +655,14 @@ func statusPage(w http.ResponseWriter, r *http.Request) {
 
 	var where any
 	accts := make([]map[string]any, len(good))
-	var ping float64
+	var ping, pingAge float64
 	var pinged bool
 	var wg sync.WaitGroup
 	wg.Add(len(good))
-	wg.Add(1)
-	go func() { defer wg.Done(); where = whereAmI() }() // (playing or not, see statusData)
-	if len(playingNow()) == 0 {                         // (the ping not while anything plays, rule 1: then the last one, see statusData)
-		wg.Add(1)
-		go func() { defer wg.Done(); ping, pinged = vpnPing() }()
-	} else {
-		mu.Lock()
-		if k := keptValues["ping"]; k != nil {
-			ping, pinged = k.value.(float64)
-		}
-		mu.Unlock()
-	}
+	wg.Add(2)
+	// (Neither goes through the tunnel while anything plays or within the quiet spell after: rule 1, see whereAmI.)
+	go func() { defer wg.Done(); where = whereAmI() }()
+	go func() { defer wg.Done(); ping, pingAge, pinged = lastPing(true) }()
 	for i, p := range good {
 		go func() { defer wg.Done(); accts[i] = account(pyStr(field(p, "port")), 6*time.Second) }()
 	}
@@ -575,13 +705,26 @@ func statusPage(w http.ResponseWriter, r *http.Request) {
 		if truthy(field(where, "org")) {
 			org = "<dt>Network</dt><dd>" + esc(field(where, "org")) + "</dd>"
 		}
-		if pinged {
+		if pinged && pingAge < 90 {
 			pl = fmt.Sprintf("<dt>Ping to the VPN server</dt><dd>%.0f ms</dd>", ping)
+		} else if pinged {
+			pl = fmt.Sprintf("<dt>Ping to the VPN server</dt><dd>%.0f ms, measured %s</dd>", ping, ago(pingAge))
 		}
 		add(`<dl class="pair"><dt>The internet sees you as</dt><dd>%s</dd><dt>Location</dt><dd>%s</dd>%s%s</dl>`, esc(field(where, "ip")), esc(strings.Join(place, ", ")), org, pl)
 		add(`<p class="note">This should be your VPN, not your home. If you see your own town and your own internet company here, stop and check your VPN settings.</p>`)
+		mu.Lock()
+		handed, learned := whereHanded, 0.0
+		if k := keptValues["where"]; k != nil {
+			learned = mono() - k.at
+		}
+		mu.Unlock()
+		if handed {
+			add(`<p class="note">The address is the one the VPN program found when it connected, %s. The ping is measured only when nothing has played for a while.</p>`, ago(learned))
+		} else {
+			add(`<p class="note">The address was looked up %s. It is looked up again, and the ping measured, only when nothing has played for a while.</p>`, ago(learned))
+		}
 	} else {
-		add(`The proxy could not look up its public address just now. Reload this page in a minute.<p class="note">The VPN container still blocks all traffic when the VPN is down, so nothing leaves from your home address.</p>`)
+		add(`The address the internet sees is not known yet. Coaxial looks it up only when nothing has played for a while, so that nothing of its own travels beside your video.<p class="note">The VPN container still blocks all traffic when the VPN is down, so nothing leaves from your home address.</p>`)
 	}
 	add(`</div><div class="card"><h2>Your providers</h2>`)
 	if len(good) == 0 {

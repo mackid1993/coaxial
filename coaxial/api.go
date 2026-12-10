@@ -3,14 +3,14 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -81,7 +81,8 @@ func insideStatus(w http.ResponseWriter, r *http.Request) {
 	case "/vpn-changed": // the launcher saw the VPN come back up: the address may be new (see locked_to_address)
 		mu.Lock()
 		vpnChanged = mono()
-		lastIP = "" // (the next look-up starts from the new address: one change starts one wait)
+		lastIP = ""                 // (the next look-up starts from the new address: one change starts one wait)
+		delete(keptValues, "where") // (the address shown was the old tunnel's: the launcher hands over the new one, see addressHanded)
 		locked := false
 		for _, f := range fronts {
 			locked = locked || f.locked
@@ -90,6 +91,11 @@ func insideStatus(w http.ResponseWriter, r *http.Request) {
 		if locked {
 			say("the VPN reconnected; providers that lock an account to one address get new streams after a short wait")
 		}
+		answer(w, 200, "", "ok\n")
+	case "/exit-address": // the launcher: where the VPN comes out, as the VPN program recorded it, or that it has no such record (see addressHanded)
+		q := r.URL.Query()
+		age, _ := strconv.ParseFloat(q.Get("age"), 64)
+		addressHanded(q.Get("v"), q.Get("own") != "", age, q.Get("up") != "")
 		answer(w, 200, "", "ok\n")
 	case "/log-level": // the log detail was changed in the web interface: applied at once, nothing restarts
 		if to := r.URL.Query().Get("to"); validLogLevel(to) {
@@ -103,7 +109,10 @@ func insideStatus(w http.ResponseWriter, r *http.Request) {
 		if at := videoAt.Load(); at > 0 {
 			video = time.Since(time.Unix(0, at)).Seconds()
 		}
-		data, _ := json.Marshal(map[string]any{"playing": playingNow(), "video_s": video})
+		data, _ := json.Marshal(map[string]any{"playing": playingNow(), "video_s": video, "quiet_s": quietFor()})
+		answer(w, 200, "application/json", string(data))
+	case "/carried": // what was handed to players since the launcher last asked (carried.go)
+		data, _ := json.Marshal(carriedTake())
 		answer(w, 200, "application/json", string(data))
 	default:
 		answer(w, 404, "", "")
@@ -113,19 +122,12 @@ func insideStatus(w http.ResponseWriter, r *http.Request) {
 // statusData: the same facts the status page shows. Nothing here waits long: what is not known yet is
 // asked for in the background and is there the next time.
 func statusData() map[string]any {
-	// The exit address and the ping, while the page is open: one look-up of the address every 5 minutes, three
-	// small packets every 30 s. The address look-up is one small web request and runs playing or not, so the
-	// page always says where the VPN comes out (a start while something played left it blank). The ping waits
-	// until nothing plays or records (rule 1): the page shows the last one.
+	// The exit address and the ping. The address is the VPN program's own record, handed over by the launcher,
+	// wherever there is one; else Coaxial's own look-up through the tunnel. That look-up and the ping (three
+	// small packets into the tunnel) are made only when nothing plays and nothing has for quietSpell (rule 1,
+	// see whereAmI): until then the page shows the last answers, with their age.
 	go whereAmI()
-	if len(playingNow()) == 0 {
-		go kept("ping", 30, func(context.Context) (any, error) {
-			if ms, ok := vpnPing(); ok {
-				return ms, nil
-			}
-			return nil, errors.New("no answer")
-		})
-	}
+	lastPing(false)
 	var ports []string
 	mu.Lock()
 	for port := range fronts {
@@ -221,15 +223,20 @@ func statusData() map[string]any {
 		return a["device"].(string)+a["channel_id"].(string) < b["device"].(string)+b["channel_id"].(string)
 	})
 	asks := statusDataAsks()
-	out := map[string]any{"providers": provs, "playing": playing, "hls_asks": asks, "city": "", "country": "", "ip": "", "network": "", "ping_ms": 0}
+	// address_from: "vpn" (the VPN program's own record) or "lookup" (Coaxial's own look-up); address_age_s and
+	// ping_age_s: how many seconds ago each was learned (the page says so when it is not fresh).
+	out := map[string]any{"providers": provs, "playing": playing, "hls_asks": asks, "city": "", "country": "", "ip": "", "network": "", "ping_ms": 0,
+		"address_from": "", "address_age_s": 0, "ping_age_s": 0}
 	if k := keptValues["where"]; k != nil && k.value != nil {
 		out["city"], out["country"] = pyStr(orEmpty(field(k.value, "city"))), pyStr(orEmpty(field(k.value, "country")))
 		out["ip"] = pyStr(orEmpty(field(k.value, "ip")))
 		out["network"] = pyStr(orEmpty(field(k.value, "org")))
+		out["region"] = pyStr(orEmpty(field(k.value, "region")))
+		out["address_from"], out["address_age_s"] = map[bool]string{true: "vpn", false: "lookup"}[whereHanded], int64(math.Max(0, now-k.at))
 	}
 	if k := keptValues["ping"]; k != nil && k.value != nil {
 		if ms, ok := k.value.(float64); ok {
-			out["ping_ms"] = int(math.Round(ms))
+			out["ping_ms"], out["ping_age_s"] = int(math.Round(ms)), int64(math.Max(0, now-k.at))
 		}
 	}
 	return out
@@ -346,10 +353,12 @@ func watching(who string) func() {
 		films[who] = f
 	}
 	f.open++
+	stampPlayed(mono())
 	return func() {
 		mu.Lock()
 		defer mu.Unlock()
 		f.open, f.last = f.open-1, mono()
+		stampPlayed(f.last)
 	}
 }
 
@@ -365,6 +374,7 @@ func filmRead(who string) {
 		films[who] = f
 	}
 	f.last = mono()
+	stampPlayed(f.last)
 }
 
 // playingNow: who is playing, counted as statusData counts them, without asking anyone anything. The launcher
@@ -414,6 +424,37 @@ func playingNow() []any {
 // lastPlayed: when something was last seen playing or recording (mu; 0: not since this start). The launcher
 // looks every 20 s, the open page every 2 s.
 var lastPlayed float64
+
+// playedAt: the same, stamped where a reader, a film or an HLS row is added or removed (math.Float64bits of
+// mono(); 0: not since this start). playingNow alone saw only what was there when it looked: a stream that
+// started and ended between two looks left no quiet spell behind it (rule 1). One atomic store, no lock.
+var playedAt atomic.Uint64
+
+// stampPlayed: something plays, or just stopped, at mono() t (kept only if newer than what is there).
+func stampPlayed(t float64) {
+	for {
+		old := playedAt.Load()
+		if math.Float64frombits(old) >= t || playedAt.CompareAndSwap(old, math.Float64bits(t)) {
+			return
+		}
+	}
+}
+
+// lastPlayedAt: when something last played, from either record (mu held).
+func lastPlayedAt() float64 { return math.Max(lastPlayed, math.Float64frombits(playedAt.Load())) }
+
+// quietFor: seconds since something last played, the start counted as playing (SOCKS5 traffic too, see
+// tunnelQuiet). What the VPN part of a native build is told, so it sends nothing of its own through the tunnel
+// either (mu not held).
+func quietFor() float64 {
+	mu.Lock()
+	q := mono() - math.Max(lastPlayedAt(), quietFrom)
+	mu.Unlock()
+	if idle := socksIdle(); idle >= 0 {
+		q = math.Min(q, idle-socksBusy)
+	}
+	return q
+}
 
 // lastPlayedOn: per provider (by port), when something of it was last seen playing (mu). A provider's account is
 // read only once nothing of that provider has played for quietSpell: a login to one provider does not touch a

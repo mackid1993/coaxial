@@ -1,6 +1,7 @@
 // Picking the VPN server. When the settings name places (countries, regions or cities) but no server,
 // gluetun picks one of the matching servers at random, near or far, busy or not. So Coaxial pings every
-// matching server (probe.go) and keeps the VPN on the closest healthy one. A server named in the settings
+// matching server (probe.go), keeps what every check found (record.go), and keeps the VPN on a healthy,
+// close one: it moves only when another has been clearly better for a while. A server named in the settings
 // is never overruled.
 package main
 
@@ -109,18 +110,16 @@ func candidatesFrom(list []serverEntry, env map[string]string) []candidate {
 	return out
 }
 
+// pickFile: where builds before the record of the servers kept the server chosen (taken over once: takeOver).
 func pickFile(dir string) string { return filepath.Join(dir, "gluetun", "pick.json") }
 
 // pickOverride: the server to name to gluetun for this start of the VPN ("" for none). (l.work held)
 func (l *launcher) pickOverride(s *settings) string {
-	key := pickKey(s.vpnEnv())
+	env := s.vpnEnv()
+	key := pickKey(env)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !l.pickLoaded {
-		l.pickLoaded = true
-		data, _ := os.ReadFile(pickFile(l.dir))
-		json.Unmarshal(data, &l.pick)
-	}
+	l.pickSyncL(env["VPN_SERVICE_PROVIDER"], key) // (from the record: read at the first start, and when the settings come back to key)
 	switch {
 	case key == "":
 		return ""
@@ -156,23 +155,44 @@ func quietNow() bool {
 func (l *launcher) dropChoice() bool {
 	warn("VPN server: the VPN has not connected for 2 minutes on the server chosen; letting gluetun choose")
 	l.mu.Lock()
-	prev, prevTry := l.pick, l.pickTry
-	l.pick, l.pickTry = picked{}, ""
+	prev, prevTry, prevAt := l.pick, l.pickTry, l.pickAt
+	var was choiceRec
+	now := ""
+	if l.set != nil {
+		now = pickKey(l.set.vpnEnv())
+	}
+	// Only a choice for the settings in use is unchosen: with a server named in the settings for a while, the one
+	// that did not connect is the named one, and the city's choice is kept for when the settings come back.
+	if c := l.bookChoiceL(prev.Key); c != nil && prev.Key == now {
+		was = *c
+		l.book.unchoose(prev.Key, "the VPN did not connect on it for 2 minutes")
+	}
+	l.pick, l.pickTry, l.pickAt = picked{}, "", time.Time{}
 	l.mu.Unlock()
-	os.Remove(pickFile(l.dir))
+	os.Remove(pickFile(l.dir)) // (one left by an older build must not bring the server back)
+	l.saveBook()
 	if l.applyIf(false, l.stillDown) {
 		return true
 	}
 	l.mu.Lock()
 	if l.pick == (picked{}) && l.pickTry == "" {
-		l.pick, l.pickTry = prev, prevTry
+		l.pick, l.pickTry, l.pickAt = prev, prevTry, prevAt
+		if c := l.bookChoiceL(prev.Key); c != nil && was.Env != "" {
+			*c = was
+		}
 	}
 	l.mu.Unlock()
-	if prev.Env != "" {
-		writeWhole(pickFile(l.dir), prev)
-	}
+	l.saveBook()
 	say("VPN server: the VPN came up, or carries video again, before it was stopped; the server chosen is kept")
 	return false
+}
+
+// bookChoiceL: the record's entry for key, when the record is read and has one. (l.mu held)
+func (l *launcher) bookChoiceL(key string) *choiceRec {
+	if l.book == nil || key == "" {
+		return nil
+	}
+	return l.book.Choices[key]
 }
 
 func (l *launcher) waitUp(d time.Duration) bool {
@@ -214,10 +234,11 @@ func (l *launcher) pickStatus() map[string]any {
 	}
 	if !l.probeAt.IsZero() && l.probeKey == key {
 		st["checked_at"] = l.probeAt.UTC().Format(time.RFC3339)
+		st["answered"], st["took_s"] = l.probeAnswered, round1(l.probeTook.Seconds())
 		var cur *probeResult
 		for i, p := range l.probeList {
 			if p.env == l.pick.Env {
-				st["now"], cur = p, &l.probeList[i]
+				st["now"], st["rank"], st["score"], cur = p, p.Rank, p.Score, &l.probeList[i]
 			}
 		}
 		if len(l.probeList) > 0 {
@@ -226,12 +247,35 @@ func (l *launcher) pickStatus() map[string]any {
 				st["best"] = cur.Name
 			}
 		}
+		st["decision"] = l.stayText // why the VPN stays or moves, in plain words
+	}
+	if l.book != nil && key != "" {
+		st["record"] = filepath.Base(bookFile(l.dir, l.book.Provider))
+		if c := l.book.Choices[key]; c != nil {
+			st["why"] = c.Why
+			if n := len(c.Moves); n > 0 {
+				st["moves"] = c.Moves[max(0, n-5):]
+			}
+		}
+		if s := l.book.by[l.pick.Env]; s != nil && l.pick.Key == key {
+			st["checks"] = s.Rounds
+			if s.Play != nil {
+				played := *s.Play     // (a copy: playTick changes it after the lock is let go)
+				st["played"] = played // what the proxy part carried on it (recorded only)
+			}
+		}
 	}
 	if l.better != nil {
 		st["better"] = map[string]any{"name": l.better.Name, "why": l.betterWhy, "median_ms": l.better.Median, "ready": l.betterReady()}
 	}
-	if l.pickBusy && l.better != nil {
-		st["to"] = l.better.Name
+	if to := l.better; to != nil || l.rival != nil { // where "Switch now" would go
+		if to == nil {
+			to = l.rival
+		}
+		st["switch_to"] = to.Name
+	}
+	if l.pickBusy && (l.better != nil || l.rival != nil) {
+		st["to"] = st["switch_to"]
 	}
 	return st
 }
@@ -262,7 +306,8 @@ func (l *launcher) apiPick(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// apiSwitch: "switch now", from the page: moves to the better server even if something is playing.
+// apiSwitch: "switch now", from the page: moves to the better server even if something is playing, and to the
+// best other server of the record even where the stay/move rule says stay.
 func (l *launcher) apiSwitch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		writeJSON(w, 405, map[string]any{"ok": false})
@@ -270,6 +315,9 @@ func (l *launcher) apiSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	l.mu.Lock()
 	better, busy, testing := l.better, l.pickBusy, l.vtBusy
+	if better == nil {
+		better = l.rival // (the best of the record, even where the rule says stay: the user asked)
+	}
 	l.mu.Unlock()
 	switch {
 	case testing:

@@ -435,6 +435,7 @@ func TestCovGNewestAndCheck(t *testing.T) {
 // given and the registry left alone; else the registry is asked and a newer build shown.
 func TestCovGProgramButtons(t *testing.T) {
 	f := newFakeRegistry(t)
+	f.tags[defaultGluetunVersion] = f.index // (no settings: the release Coaxial runs by default is asked for)
 	cvgRegistries(t, cvgRuns, f.reg())
 	l := &launcher{dir: t.TempDir(), quit: make(chan int, 4), pickLoaded: true}
 	rec := httptest.NewRecorder()

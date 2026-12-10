@@ -12,11 +12,30 @@ the VPN. It is a proxy, not a player (rule 19).
    reads, list downloads, server pings, speed tests or health checks that leave the box. Background work
    runs only when nothing plays, as rarely as the job allows (hourly is the default, never minutes),
    and the page says "when nothing is playing". Every build that broke this caused freezes or
-   spinners that stopped the moment the work was removed. Two things do run while something plays,
-   by design and small: the status page's exit-address look-up and its VPN pings, only while the page
-   is open; and gluetun's own server-list updater, off by default and only on when the user sets
-   `update_hours` (its daily DNS block-list download is off too, `DNS_UPDATE_PERIOD=0`, unless set under
-   `vpn.extra`). Every stop, move or update of the VPN checks what plays right before it acts (no
+   spinners that stopped the moment the work was removed. While something plays, and until nothing has
+   played for the quiet spell (`quietSpell`, 10 minutes; the time right after a start counts as
+   playing), nothing of Coaxial's own goes through the tunnel: only the streams and what the players
+   themselves ask for. That holds for the status page too, however often a page or a tool asks for the
+   status; there is no exception for it any more. A status poll every 5 minutes through an evening of
+   viewing made ten look-ups of the exit address through the tunnel; five fell inside long silences of
+   the live stream, two of them right before a spinner. Where the VPN comes out (address, city, country,
+   network) is now read from gluetun's own record: gluetun looks its address up once each time its
+   tunnel comes up, and the launcher reads that record over gluetun's control page inside the container
+   (`tellWhere`) and hands it to the proxy part, once per coming up, with nothing sent through the
+   tunnel. Only where there is no such record (a native build, a control page the user set up
+   differently, a gluetun that does not answer the question) does Coaxial look the address up itself,
+   and then only after the quiet spell, never because the VPN has just come up. The
+   status page's ping to the VPN server waits for the quiet spell too. Meanwhile the page shows the
+   last answer and its age, or says the address is not known yet (`tunnelQuiet`, `whereAmI` in
+   `status.go`). A known limit: gluetun's own checks of its tunnel still run while something plays (a
+   ping every minute, a name look-up with an encrypted connection every 5 minutes, both through the
+   tunnel). They are gluetun's, no setting of gluetun's turns them off, and Coaxial's restart of a dead
+   tunnel depends on them. A native build's own check sends its test connection (to 1.1.1.1:443 or
+   `HEALTH_TARGET_ADDRESS`) only after the quiet spell; while something plays or the spell runs it judges
+   the tunnel by WireGuard's own counters (a handshake under 180 s old, data arriving), asks the proxy part
+   (`/playing`, `quiet_s`) and never moves the tunnel while something plays (`native_vpn.go`). gluetun's own server-list updater is off by default and only on when the
+   user sets `update_hours` (its daily DNS block-list download is off too, `DNS_UPDATE_PERIOD=0`, unless
+   set under `vpn.extra`). Every stop, move or update of the VPN checks what plays right before it acts (no
    answer from the proxy part counts as playing, video still flowing counts as playing). That includes
    restarting a dead tunnel: gluetun is told not to do it by itself (`HEALTH_RESTART_VPN=off`; left on,
    one failed check of its own cut every stream on a tunnel that worked). Coaxial does it (`vpnmend.go`),
@@ -25,6 +44,10 @@ the VPN. It is a proxy, not a player (rule 19).
    part runs only once the VPN is up). The hand-off needs gluetun v3.41.0 or newer: an older pinned
    `gluetun_version` ignores `HEALTH_RESTART_VPN` and still restarts by itself. A `HEALTH_RESTART_VPN`
    given in the container's own environment (compose) is replaced; `vpn.extra` is where to set it.
+   gluetun's own traffic is kept small the same way (`gluetunEnv`): no version look-up
+   (`VERSION_INFORMATION=off`), one ping address, a health check that only connects to `1.1.1.1:53` (no name
+   look-up, no TLS), no proxy servers or port forwarding, and the release `v3.41.3` unless `gluetun_version`
+   names another.
 2. **Never hold or delay video in the proxy.** No reserve, no smoothing, no pacing of the opener, no
    steady delivery for recorders, no held tail packet. Anything held is lost when a recorder hangs up on
    the minute, and every reshaping of the provider's bursts tried so far made players worse.
@@ -402,6 +425,40 @@ Dates are November 2026. "Commit" is in this repository unless the entry says ot
   leaves the running VPN alone. Copies are kept in `gluetun/programs`; the old `gluetun/bin` is removed.
 - **Lesson:** a downloaded program depends on more than its own file. Read what it needs from the same source it
   came from, at the same time, and check it before stopping anything that works.
+
+## The VPN server picker
+
+How the picker decides, so that nobody "improves" it back into hopping. The code and the full note are in
+`record.go`; the pinging is `probe.go`, the buttons and the choice per set of settings `pick.go`.
+
+- **It must not thrash.** The owner's rule: "every time it refreshes, oh this one looks good, oh that one looks
+  good" must be impossible. A move is a VPN restart. Any change to the rule is run against `record_test.go`
+  first: 257 alike servers over 200 checks move zero times after the first choice; a server better at every other
+  check, or two trading first place, move nothing; a clearly better one moves the VPN once.
+- **Everything checked is kept**, in `gluetun/servers-<service>.json`: every server's last check, smoothed values,
+  score and rank, the choice per set of settings (`pickKey`) with its moves, and the last checks with their
+  decision. A check is compared with that record, never judged alone. A missing or damaged file is a clean start;
+  a newer build's file is moved aside (`.v<version>`); servers not checked for 30 days leave the file.
+- **The score:** `100 x floor(smoothed loss % / 2) + smoothed median ms + 0.25 x smoothed jitter ms`, lower is
+  better; a new check counts 30%.
+- **The rule:** move when the server in use is bad (5% and 3 pings lost, two checks running), or when another has
+  been ahead by more than the margin (the largest of 2 ms, a tenth of the median in use, 3 times the two servers'
+  own noise as it was before this check, each check's step capped so a lasting step is not noise) in 3 of the last
+  4 counted checks and the one in use has had a day. A check asked from the page counts only about 3 hours after
+  the last counted one. When a quarter or more of the servers (3 at least) lose pings in one check, the loss is the
+  user's line: nobody is ahead on loss in it and the one in use is not counted lossy. A chosen server missing from
+  one check's list stays (two running: move). A failed move clears the target's marks. Otherwise stay. Never a fixed number
+  of milliseconds alone: in a city where everything answers in 5 ms, "15 ms closer" never happened and the picker
+  was blind.
+- **Rule 1 holds here unchanged:** rounds every 3 hours, only after the quiet spell, the first one after a start
+  included; a round stops when something plays; what plays is looked at again right before a move. The record adds
+  no traffic: it is a file, and the sums of what was carried come from the proxy part over the inside socket.
+- **A choice is not deleted because the settings name a server for a while.** It is kept under its settings and
+  used again when they come back; `dropChoice` unchooses only a choice for the settings in use.
+- **What a stream saw is recorded, and decides nothing.** One server's waits do not show whose fault they were.
+- **One log line per check**, at the normal level: `VPN server check: 255 of 257 servers answered in 24 s; <name>
+  ranks 4 of 255 (...); stays: ...`. When the owner asks whether the checks ran, that line and the file's `rounds`
+  are the answer.
 
 ## Common threads of buffering
 

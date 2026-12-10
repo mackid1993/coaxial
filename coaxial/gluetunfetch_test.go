@@ -309,16 +309,16 @@ func TestTidy(t *testing.T) {
 
 func TestGluetunVersion(t *testing.T) {
 	s := goodSettings()
-	if v, ok := s.gluetunVersion(); v != "latest" || !ok {
+	if v, ok := s.gluetunVersion(); v != "v3.41.3" || !ok {
 		t.Errorf("not set: %q", v)
 	}
 	_, key, _ := (&launcher{dir: "/config"}).gluetunEnv(s)
-	s.VPN.Vars["gluetun_version"] = "v3.41.3"
+	s.VPN.Vars["gluetun_version"] = "v3.40.0"
 	env, key2, names := (&launcher{dir: "/config"}).gluetunEnv(s)
 	if strings.Contains(strings.Join(env, " ")+strings.Join(names, " "), "GLUETUN_VERSION") || key == key2 {
 		t.Errorf("gluetun_version must not be handed to gluetun, and a change of it must start the VPN again")
 	}
-	if shown, _ := json.Marshal(s.masked()); !strings.Contains(string(shown), `"gluetun_version":"v3.41.3"`) || len(s.validate()) != 0 {
+	if shown, _ := json.Marshal(s.masked()); !strings.Contains(string(shown), `"gluetun_version":"v3.40.0"`) || len(s.validate()) != 0 {
 		t.Errorf("the page is not shown gluetun_version: %s", shown)
 	}
 	for _, bad := range []string{"../x", "a b", "sha256:abc", "-x"} {

@@ -80,7 +80,9 @@ func TestGluetunDoesNotRestartTheTunnelByItself(t *testing.T) {
 		}
 	}
 	sort.Strings(own)
-	if want := []string{"DNS_UPDATE_PERIOD", "HEALTH_RESTART_VPN", "HTTP_CONTROL_SERVER_ADDRESS", "STORAGE_SERVERS_DIRECTORY_PATH", "WIREGUARD_MTU"}; !slices.Equal(own, want) {
+	if want := []string{"BORINGPOLL_GLUETUNCOM", "DNS_UPDATE_PERIOD", "HEALTH_ICMP_TARGET_IPS", "HEALTH_RESTART_VPN", "HEALTH_SMALL_CHECK_TYPE",
+		"HEALTH_TARGET_ADDRESSES", "HTTPPROXY", "HTTP_CONTROL_SERVER_ADDRESS", "SHADOWSOCKS", "STORAGE_SERVERS_DIRECTORY_PATH", "VERSION_INFORMATION",
+		"VPN_PORT_FORWARDING", "WIREGUARD_MTU", "WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL"}; !slices.Equal(own, want) {
 		t.Errorf("Coaxial sets %v of its own for gluetun; want %v and nothing else", own, want)
 	}
 	// Set by the user under vpn.extra, or as a setting of its own under vpn: theirs is used, and Coaxial then

@@ -141,7 +141,7 @@
     return {
       mode: socks ? 'socks5' : undefined, socks_port: socks || undefined,
       vpn: vpnUp
-        ? { up: true, city: 'New York', country: 'US', ip: '203.0.113.31', ping_ms: Math.round(9 + 2 * Math.sin(t / 5) + Math.random() * 2) }
+        ? { up: true, city: 'New York', country: 'US', ip: '203.0.113.31', address_from: 'vpn', address_age_s: 120, ping_age_s: 0, ping_ms: Math.round(9 + 2 * Math.sin(t / 5) + Math.random() * 2) }
         : { up: false, city: '', country: '', ping_ms: 0 },
       providers: providers, playing: playing, version: '0.1.0'
     };

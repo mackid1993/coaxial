@@ -32,9 +32,10 @@ What it does:
   connection to the provider, so a second TV on a channel does not use up a second connection.
 - **The stream is passed on as the provider sends it.** coaxial is a proxy, not a player. It does not rewrite the
   video, hold it back or reconnect on a player's behalf: what your provider sends is what your player gets.
-- **The closest healthy VPN server, kept up to date.** Pick your cities and, when nothing is playing, coaxial pings every
-  server in them every 3 hours and keeps you on the closest one that is not dropping packets. It moves only once nothing
-  is playing, or when you press `Switch now`.
+- **A close, healthy VPN server, and no hopping.** Pick your cities and, when nothing is playing, coaxial pings every
+  server in them every 3 hours, keeps a record of what each check found, and moves only when another server has been
+  clearly better for a while or the one in use is dropping packets. It moves only once nothing is playing, or when you
+  press `Switch now`.
 - **The VPN client stays current.** A newer gluetun is downloaded, checked and installed by itself when nothing is
   playing, and undone if the VPN does not connect with it.
 - **Your provider login stays private.** Players only ever see the login you chose for them.
@@ -466,7 +467,7 @@ restart the container. If the file is missing at start, coaxial writes `settings
     "server_countries": "",
     "server_cities": "",
     "update_hours": 0,
-    "gluetun_version": "latest",
+    "gluetun_version": "v3.41.3",
     "extra": { "ANY_GLUETUN_VARIABLE": "value" }
   }
 }
@@ -483,9 +484,10 @@ restart the container. If the file is missing at start, coaxial writes `settings
 | `ui.log_level` | How much goes into the log: `everything`, `detailed` (also when left out), `normal` or `quiet`. See [The log](#the-log). |
 | `vpn` | gluetun's settings. Every key but `extra`, `update_hours` and `gluetun_version` is a gluetun variable written in small letters: `wireguard_private_key` is `WIREGUARD_PRIVATE_KEY`, `service_provider` and `type` are `VPN_SERVICE_PROVIDER` and `VPN_TYPE`. The VPN service must be set. |
 | `vpn.update_hours` | How often, in hours, gluetun refreshes its list of your VPN service's servers by itself (its `UPDATER_PERIOD`). 0, never, if left out: gluetun downloads the list through the VPN on its own timer whatever is playing, so coaxial leaves it off and `Refresh server list` does it when you ask. Set a number to turn it on anyway. |
-| `vpn.gluetun_version` | Which gluetun program runs: `latest` (also when left out) or a tag of gluetun's image such as `v3.41.3` to stay on one version. (`builtin`, from earlier versions, reads as `latest`: the image holds no copy of gluetun.) |
+| `vpn.gluetun_version` | Which gluetun program runs: a tag of gluetun's image such as `v3.41.3`, or `latest` for gluetun's newest build, published as it is made. Left out, the gluetun release this coaxial was tried with: `v3.41.3`. The web page does not write it into the file, so a later coaxial moves you on to its release. A `latest` already in the file stays: earlier versions of the web page wrote it there; delete the line to have the release. (`builtin`, from earlier versions, reads as `latest`: the image holds no copy of gluetun.) |
 | `WIREGUARD_MTU` (under `vpn.extra`) | WireGuard's packet size. coaxial sets 1320, gluetun's long-standing default, so the tunnel never depends on a size found at start. Set a number here only if your VPN service asks for one. |
 | `HEALTH_RESTART_VPN` (under `vpn.extra`) | Whether gluetun restarts the tunnel by itself when one of its own checks fails. coaxial sets `off`: gluetun does that whatever is playing, and a check can fail while the tunnel works. coaxial restarts a dead tunnel itself, only when no video is moving (see [the VPN server](#choosing-the-vpn-server)). Set `on` to hand it back to gluetun; coaxial then leaves it alone. |
+| What gluetun sends by itself | coaxial keeps it small, whatever plays: `VERSION_INFORMATION=off` (no look-up at api.github.com), one ping address (`HEALTH_ICMP_TARGET_IPS=1.1.1.1`, `HEALTH_SMALL_CHECK_TYPE=icmp`), a 5-minute health check that only opens a connection, with no name look-up and no TLS (`HEALTH_TARGET_ADDRESSES=1.1.1.1:53`), `HTTPPROXY`, `SHADOWSOCKS`, `VPN_PORT_FORWARDING` and `BORINGPOLL_GLUETUNCOM` off, and for WireGuard a keepalive every 25 s (`WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL=25s`, sent only when nothing else went out for that long). Each can be set otherwise under `vpn.extra`; given in the container's own environment it is replaced. |
 | `vpn.extra` | Any other gluetun variable under its own name, such as `OPENVPN_PROTOCOL`. It is applied last, so it wins over the settings above. Refused here and under `vpn`, because anyone who can reach the web page could use them: gluetun's `..._COMMAND` variables, OpenVPN options that run programs (such as `--up`) in `OPENVPN_FLAGS`, `HTTP_CONTROL_SERVER_*` settings other than `HTTP_CONTROL_SERVER_LOG`, and values on more than one line (except the OpenVPN certificate and keys). |
 
 gluetun keeps its server lists in `gluetun/servers` in the mounted folder, so they survive a restart.
@@ -542,7 +544,9 @@ under `Advanced options` on each provider in Settings, and under `advanced` in t
 ## Choosing the VPN server
 
 gluetun picks one of the matching servers at random, near or far, busy or not. coaxial pings every one of them
-instead and keeps you on the closest healthy one, without cutting off anything that plays.
+instead, keeps a record of what every check found, and keeps you on a close, healthy one without cutting off anything
+that plays. It moves only when another server has been clearly better for a while: it does not hop from one server
+to the next because one check made another look good.
 
 If you name a server in the settings, coaxial uses that one and leaves it alone. If you pick one or more cities and
 leave both server boxes empty, coaxial chooses the server for you. It does not do this for the `custom` service.
@@ -563,29 +567,63 @@ leave both server boxes empty, coaxial chooses the server for you. It does not d
   the tunnel, so each server is measured as the VPN would reach it. The VPN in use is not touched.
 - **What a round measures.** For each server: how many pings were lost, the middle answer time, how much the answer
   times spread (jitter), its lowest answer time over the last day (its distance), and how far the middle answer sits
-  above that lowest one (time spent waiting at a busy server). Servers are ranked by lost pings first, in steps of
-  2% so one stray ping is not a difference, then by the middle answer time. A server that lost 5% or more, and at
-  least 3 pings, in two rounds running counts as bad.
+  above that lowest one (time spent waiting at a busy server). A server that lost 5% or more, and at least 3 pings,
+  in two rounds running counts as bad.
+- **The record.** What every check found is kept in `gluetun/servers-<service>.json` in the mounted folder (for
+  example `servers-nordvpn.json`): every server checked in the last 30 days (one not seen for 30 days leaves the
+  record, unless it is a chosen server), with its last check, its values smoothed over
+  the checks (a new check counts 30%, so one odd round cannot swing a server), its score and rank; the server chosen
+  for each set of settings, since when and why, with the last moves; and the last 40 checks with what was decided.
+  It is plain JSON you can read. If it is missing or damaged, coaxial starts a new one. A record written by a newer
+  build is kept beside it (`servers-<service>.json.v<version>`) and a new one is started.
+- **The score.** Lower is better: `100 x (smoothed loss in 2% steps) + smoothed middle answer time in ms + a quarter
+  of the smoothed jitter`. Lost pings come first, because lost packets are what hurts video; one stray ping in 60 is
+  not a difference. A server not checked for 2 days starts over, and only servers measured in the last check are
+  ranked, so none wins on old numbers.
 - **How often.** Every 3 hours, and only once nothing has played or recorded for 10 minutes. While anything plays,
   nothing is pinged: pinging during playback was followed by spinners, twice. Servers in one city rarely change places, and a
   frequent sweep of a VPN service's servers from one address can look like scanning to it, so every 3 hours is
-  enough. `Check servers now` runs a round at any time.
-- **When coaxial moves you.** When no server is chosen yet for your settings, when the one in use has been losing
-  pings for two rounds running, or when another server has answered at least 15 ms sooner for two rounds in a
-  row. A server that is merely a few milliseconds closer is not worth a reconnect. coaxial moves by itself only once
-  nothing has played or recorded for 10 minutes; until then, the Status view shows the better server and a
-  `Switch now` button, which asks first because anything playing stops for a few seconds.
+  enough. `Check servers now` runs a round at any time; its numbers show at once, but toward a move it counts only
+  when it comes about 3 hours after the last check that counted, so pressing it cannot bring a move on.
+- **When coaxial moves you.**
+  - When no server is chosen yet for your settings: to the best of the first check. A chosen server that is missing
+    from one check's list stays; it is left when it is missing from two checks running, or when gluetun no longer
+    knows it.
+  - When the one in use is bad (it lost pings in two rounds running, or does not answer): to the best healthy one,
+    at the next moment nothing plays. If every other server lost pings in the same check, the trouble is on your
+    side of the line, and it stays. The same when a quarter or more of all servers (3 at least) lost pings in one
+    check: that loss is your own line, so in that check no server counts as better for losing fewer pings, and the
+    one in use is not counted as losing pings.
+  - When another server has been *clearly* better in 3 of the last 4 checks, the last one included, and the one in
+    use has been in use for a day. Clearly better means by more than a margin, both on that check's own numbers and
+    on the smoothed scores. The margin is the largest of 2 ms, a tenth of your server's answer time, and three
+    times how much the two servers' own numbers wander from check to check. So where every server answers in about
+    5 ms, a server 3 ms closer check after check is moved to, and one that is 1 ms closer, or closer every other
+    check, never is. A server in use that gets 30 ms worse for good is left after 3 checks (a day after it was
+    chosen at the soonest); a lasting step is not taken for noise.
+  - Never more than once a day by itself, unless the server in use is bad or has left the list of servers.
+  coaxial moves by itself only once nothing has played or recorded for 10 minutes. `Switch now` on the Status view
+  moves at once to the best other server of the record, whatever the rule says; it asks first because anything
+  playing stops for a few seconds.
 - **Staying put is normal.** Servers in one city are usually within a few milliseconds of each other, and which one
-  answers quickest changes from round to round. coaxial does not chase that: a server within 2 ms of the quickest,
-  with no more loss, counts as just as good, and the server in use is the one shown as best. As long as it is not
-  losing pings and no other is 15 ms closer, it stays, across restarts too, so a good server can be kept for days.
+  answers quickest changes from round to round. coaxial does not chase that. The Status view says after each check
+  why it stays or moves, for example `stays: us1234 is 0.3 ms quicker (4.8 ms against 5.1 ms), less than the 2.0 ms
+  that counts as a real difference here`, and the log has one line per check with the same text.
+- **Naming a server for a while loses nothing.** The choice is kept per set of settings. If you name a server in the
+  settings and later empty the box again, coaxial goes back to the server it had chosen for your cities, with no new
+  pick. Only a server gluetun no longer knows, or one coaxial chose that stops connecting, is dropped; a server you
+  named that does not connect leaves your cities' choice as it was.
+- **What a stream saw, as a record only.** For live MPEG-TS, coaxial adds to the record of the server in use the
+  hours of video it carried, how often delivery to a player fell more than 2 seconds behind, and the longest wait
+  for video. The Status view shows it. It moves nothing: a provider having a bad night would otherwise be blamed on
+  whichever server is in use.
 - **If the new server does not connect** within 45 seconds, coaxial goes back to the one before and leaves the new
   one out for an hour.
 - **The firewall.** gluetun's firewall lets nothing leave outside the tunnel but the VPN's own packets. coaxial adds
   one rule to it: outgoing pings that carry gluetun's own mark, on the container's network card. Nothing else is let
   out, and the answers come back under gluetun's own rule for answers.
-- **The choice is saved** in `gluetun/pick.json` in the mounted folder. When the container starts, it goes straight to
-  that server, so you can watch right away.
+- **The choice is saved** in the record (above). When the container starts, it goes straight to that server, so you
+  can watch right away. A `gluetun/pick.json` left by an older version is taken over once and removed.
 - **What counts as playing.** A live channel open on any device, a device that asked for an HLS playlist in the last
   30 seconds, and a movie, episode or catch-up until a minute after its last part was sent. The same rule decides when
   a VPN client update may install (below). In [SOCKS5 mode](#socks5-mode) it is traffic: any byte through the proxy
@@ -784,7 +822,7 @@ copy of it: coaxial fetches that file itself, so a new gluetun never needs a new
   settings are filled in, because the page lists the VPN services from it.
 
 - **At every start of the container**, before the VPN is started, coaxial asks gluetun's image what the tag in
-  `vpn.gluetun_version` (`latest` unless you set another) is now: at `ghcr.io/qdm12/gluetun` first, and at
+  `vpn.gluetun_version` (`v3.41.3` unless you set another) is now: at `ghcr.io/qdm12/gluetun` first, and at
   `qmcgaw/gluetun` on Docker Hub if that fails. If it does not have that build yet, it downloads the layer that holds
   the program for this machine's processor. The VPN is not up yet, so this request does not go through it. When the
   VPN is started again for a settings change or another server, the registry is asked again only if the last answer
@@ -810,7 +848,8 @@ copy of it: coaxial fetches that file itself, so a new gluetun never needs a new
   build is also taken whenever the container starts again.
 - **A newer build that cannot run here is never installed.** It is checked before the VPN is stopped; if it fails, the
   VPN stays as it is and the log says so. It is not tried again by itself until a newer one is out.
-- **To stay on one version**, set `vpn.gluetun_version` to a tag such as `v3.41.3`. coaxial then looks only at that tag.
+- **One version is the default.** Left out, `vpn.gluetun_version` is `v3.41.3`, a gluetun release; coaxial then looks
+  only at that tag. Set another tag to stay on it, or `latest` to follow gluetun's newest build.
 
 The downloaded program runs with the VPN's privileges. Every start of the VPN logs which program runs and why, on a
 line containing `VPN program:`. Only gluetun's own program is fetched. The system tools it relies on (`openvpn`,
@@ -892,7 +931,11 @@ from, at download, so no gluetun version is assumed:
 - **Status page.** `http://<this machine>:<any provider's port>/status` is a plain page with the VPN's exit address,
   each provider's account status and what is playing (live channels, and movies and episodes). A provider's account
   is read only once nothing has played for 10 minutes, on any provider; until then a provider serving video shows as
-  up and one not read yet as not checked. The exit address is asked of `ipinfo.io` through the VPN, playing or not; the VPN ping is not made while anything plays (the last one is shown). Channel names come from each
+  up and one not read yet as not checked. The exit address is the one the VPN program (gluetun) found when its tunnel came up, read inside the container:
+  coaxial sends nothing through the VPN for it. Where there is no such record (a native build, or a gluetun control
+  page you set up yourself under `vpn.extra`), coaxial looks the address up at `ipinfo.io` through the VPN, and only once
+  nothing has played for 10 minutes. The VPN ping waits for those 10 minutes too. Until then the last answer is shown
+  with its age. Channel names come from each
   provider's channel list: fetched once a day after an hour with nothing playing, or with the button on the provider's
   card, and kept in `names.json` in the config folder.
 - **The log.** See [The log](#the-log).

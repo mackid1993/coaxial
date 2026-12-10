@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -105,6 +106,7 @@ type launcher struct {
 	dir, file string
 	work      sync.Mutex // one change at a time
 	quit      chan int
+	whereBusy atomic.Bool // a tellWhereAside is at it
 
 	mu               sync.Mutex // everything below
 	set              *settings  // nil: no usable settings.json yet
@@ -118,6 +120,10 @@ type launcher struct {
 	vpnUpAt          time.Time // when the VPN last came up (handed to the proxy part: see locked_to_address)
 	vpnLink          int       // the index of the VPN's interface when last seen up (0: not known)
 	vpnNote          string
+	vpnUps           int       // how often the VPN was seen coming up (tellWhere reads gluetun's record again after each)
+	where            whereTold // what the proxy part was last told about the exit address (tellWhere)
+	whereOwn         string    // the address the proxy part looked up itself, as it last reported it, and when it learned it
+	whereOwnAt       time.Time
 	ui               *http.Server
 	uiPort           int
 	prog             program   // the VPN program in use (gluetunfetch.go)
@@ -134,6 +140,7 @@ type launcher struct {
 	probing          bool                  // a ping round is running (probe.go)
 	probeAsked       bool                  // ...and one was asked for from the page
 	probeQuiet       bool                  // the running round was not asked for: it stops when anything starts to play
+	probePage        bool                  // the running round was asked for from the page (it may not count toward a move)
 	probeHalted      bool                  // ...and it did stop so (its pings are not counted)
 	probeKey         string                // the settings the rounds below were for
 	probeAt          time.Time             // the last round of every server
@@ -147,6 +154,16 @@ type launcher struct {
 	betterRuns       int
 	pickTry          string
 	pickLoaded       bool
+	book             *serverBook  // the record of every server checked, as kept on disk (record.go)
+	bookMu           sync.Mutex   // one writer of its file at a time
+	betterGo         bool         // the VPN moves to better at the next chance (the stay/move rule says so)
+	rival            *probeResult // the best other server of the record, whatever the rule says ("Switch now")
+	stayText         string       // the last check's decision, in plain words
+	probeAnswered    int          // how many servers answered in the last full check, and how long it took
+	probeTook        time.Duration
+	playAt           time.Time // when the proxy part was last asked what it carried, and when that was last written
+	playSaved        time.Time
+	playDirty        bool
 	pickBusy         bool
 	vtBusy           bool      // a VPN test runs or waits to (vpntest.go): no server move or VPN update from the page
 	vtState          *vtLaunch // its launcher side: waiting for a check or a move, or why it could not start
@@ -242,8 +259,48 @@ func (l *launcher) gluetunEnv(s *settings) (env []string, key string, names []st
 		// (rule 1). Off: gluetun still checks and reports, and Coaxial starts a dead tunnel again itself, only
 		// when no video moves (vpnmend.go). Set HEALTH_RESTART_VPN to on under vpn.extra to leave it to gluetun.
 		"HEALTH_RESTART_VPN": "off",
+		// What gluetun sends through the tunnel by itself is kept as small as it can be (rule 1). Each one can be
+		// set otherwise under vpn.extra. Its look-up of its own newest version at api.github.com, off.
+		"VERSION_INFORMATION": "off",
+		// Its health checks cannot be turned off: a ping every minute and a connection every 5 minutes. The ping
+		// goes to one address (the image names two), its kind stays a ping ("dns" would look up names). The
+		// connection goes to an address and a port, not a name, and not to 443: gluetun's tcpTLSCheck
+		// (internal/healthcheck/checker.go, v3.41.3 L209-245 and master 9399ae5 L216-252) dials it as given
+		// (an address needs no name look-up) and starts TLS only for a port of 443 (v3.41.3 L223, 9399ae5
+		// L230). The image's cloudflare.com:443,github.com:443 is two look-ups and two TLS handshakes.
+		"HEALTH_SMALL_CHECK_TYPE": "icmp",
+		"HEALTH_ICMP_TARGET_IPS":  "1.1.1.1",
+		"HEALTH_TARGET_ADDRESSES": "1.1.1.1:53",
+		// DNS block lists: gluetun's image has the malicious-site list on, which is downloaded through the
+		// tunnel each time gluetun starts its name server. Coaxial blocks nothing by name. Off; each can be set
+		// under vpn.extra.
+		"BLOCK_MALICIOUS":    "off",
+		"BLOCK_ADS":          "off",
+		"BLOCK_SURVEILLANCE": "off",
+		// Servers of its own Coaxial never uses, and port forwarding, which asks the VPN service on a timer.
+		// (A gluetun that does not know one of these names, BORINGPOLL_GLUETUNCOM before 9399ae5, never reads it.)
+		"HTTPPROXY":             "off",
+		"SHADOWSOCKS":           "off",
+		"VPN_PORT_FORWARDING":   "off",
+		"BORINGPOLL_GLUETUNCOM": "off",
 	}
-	for k, v := range s.vpnEnv() {
+	theirs := s.vpnEnv()
+	// WireGuard: a keepalive every 25 s, as VPN services' own WireGuard files have it. It is sent only when
+	// nothing else went out for that long, so it adds nothing while video flows, and keeps the way back open
+	// through routers that forget a quiet connection. (gluetun's image: 0, none.)
+	if strings.EqualFold(strings.TrimSpace(or(theirs["VPN_TYPE"], os.Getenv("VPN_TYPE"))), "wireguard") {
+		set["WIREGUARD_PERSISTENT_KEEPALIVE_INTERVAL"] = "25s"
+		// gluetun's health checks cannot be turned off, and with WireGuard they need not leave the container:
+		// its ping and its connection go to this container's own loopback (the ping listens on every
+		// interface and its connection is a plain one, tied to no interface, internal/healthcheck at v3.41.3
+		// and 9399ae5; gluetun's firewall lets loopback through; 127.0.0.1:8000 is its own control page, a
+		// port other than 443, so no TLS). Nothing of gluetun's then goes through the tunnel (rule 1). Whether
+		// the tunnel is alive is read from WireGuard itself instead, its last handshake (handshakeFresh,
+		// wgfresh.go), which sends nothing. Each can still be set otherwise under vpn.extra.
+		set["HEALTH_ICMP_TARGET_IPS"] = "127.0.0.1"
+		set["HEALTH_TARGET_ADDRESSES"] = "127.0.0.1:8000"
+	}
+	for k, v := range theirs {
 		set[k] = v
 		names = append(names, k)
 	}
@@ -339,7 +396,7 @@ func (l *launcher) applyIf(again bool, mayStop func() bool) bool {
 func (l *launcher) ensureProgram() {
 	for {
 		l.mu.Lock()
-		tag := "latest"
+		tag := defaultGluetunVersion
 		if l.set != nil {
 			tag, _ = l.set.gluetunVersion()
 		}
@@ -400,6 +457,9 @@ func (l *launcher) dropPin(pin string) {
 	l.mu.Lock()
 	saved, tried := l.pick.Env == pin, l.pickTry == pin
 	if saved {
+		if l.book != nil {
+			l.book.unchoose(l.pick.Key, "gluetun would not start on it")
+		}
 		l.pick = picked{}
 	}
 	if tried {
@@ -407,7 +467,8 @@ func (l *launcher) dropPin(pin string) {
 	}
 	l.mu.Unlock()
 	if saved {
-		os.Remove(pickFile(l.dir))
+		os.Remove(pickFile(l.dir)) // (one left by an older build must not bring the server back)
+		l.saveBook()
 	}
 	if saved || tried {
 		name := strings.TrimPrefix(strings.TrimPrefix(pin, "SERVER_NAMES="), "SERVER_HOSTNAMES=")
@@ -742,7 +803,9 @@ func (l *launcher) watchVPN() {
 				defer cancel()
 				cmd := exec.CommandContext(ctx, prog, "healthcheck") // (the same program that runs)
 				cmd.Env = env
-				return cmd.Run() == nil
+				// (and, for WireGuard, a handshake not too old: gluetun's own checks stay inside the
+				// container, see gluetunEnv, so they cannot tell a dead tunnel)
+				return cmd.Run() == nil && handshakeFresh(env)
 			})
 		}
 		link := 0
@@ -756,10 +819,134 @@ func (l *launcher) watchVPN() {
 			l.work.Lock()
 			l.startProxy()
 			l.work.Unlock()
-			time.Sleep(8 * time.Second)
+			// (8 s, a second at a time: an address not handed over yet is handed over as soon as it can be. Each
+			// in its own goroutine, one at a time: a control page that hangs does not hold this loop)
+			l.tellWhereAside()
+			for i := 0; i < 8; i++ {
+				time.Sleep(time.Second)
+				l.tellWhereAside()
+			}
 		}
 		time.Sleep(2 * time.Second)
 	}
+}
+
+// tellWhereAside: tellWhere in a goroutine of its own, unless the last one is still at it (then nothing: the
+// watch loop asks again a second later). gluetun's control page that hangs cost the watch loop the whole wait
+// of each read, nine reads for each coming up.
+func (l *launcher) tellWhereAside() {
+	if !l.whereBusy.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer l.whereBusy.Store(false)
+		l.tellWhere()
+	}()
+}
+
+// whereReadWait: how long gluetun's control page is given to answer for its record of the exit address. It
+// answers from memory inside the container, in milliseconds (a variable for the tests).
+var whereReadWait = 2 * time.Second
+
+// whereTold: what the proxy part was last told about the exit address: for which tunnel (the VPN program, how
+// often it had come up, since when), which proxy part, and since when an answer has been waited for.
+type whereTold struct {
+	vpn, proxy *child
+	ups        int
+	upAt       time.Time
+	asked      time.Time // since when gluetun's record has been waited for, and for which coming up
+	askedUps   int
+}
+
+// whereWait: how long gluetun is given to have its record of the exit address, after its tunnel was seen up,
+// before the proxy part is told there is none (a variable for the tests).
+var whereWait = 30 * time.Second
+
+// tellWhere hands the proxy part the address the VPN comes out at, as gluetun itself recorded it: gluetun looks
+// its public address up once each time its tunnel comes up (its log line "Public IP address is ...") and
+// answers with that record on its control page (GET /v1/publicip/ip), inside the container. Reading it sends
+// nothing through the tunnel, so the status page can say where the VPN comes out while video plays without
+// Coaxial asking anyone outside (rule 1). It is read once for each time the VPN came up and each start of the
+// proxy part, not on a timer.
+//
+// Where there is no such record (a native build has no gluetun; the user set the control page up differently,
+// so there is no key; the page does not answer the question; gluetun's own look-up failed or is switched
+// off), the proxy part is told so, and looks the address up itself only when nothing has played for a quiet
+// spell (see whereAmI). It is told too whether the tunnel is a new one: then what it knew is the old tunnel's.
+func (l *launcher) tellWhere() {
+	l.mu.Lock()
+	c, p, up, ups, upAt, told := l.vpn, l.proxy, l.vpnUp, l.vpnUps, l.vpnUpAt, l.where
+	own, ownAt := l.whereOwn, l.whereOwnAt
+	l.mu.Unlock()
+	if c == nil || p == nil || !up || told.vpn == c && told.proxy == p && told.ups == ups && told.upAt.Equal(upAt) {
+		return
+	}
+	cameUp := told.vpn != c || !told.upAt.Equal(upAt) // (not: the same tunnel seen up again after a look that failed, or under a new proxy part)
+	record, final := l.gluetunWhere()
+	if record == "" && !final {
+		l.mu.Lock()
+		if l.where.asked.IsZero() || l.where.askedUps != ups {
+			l.where.asked, l.where.askedUps = time.Now(), ups
+		}
+		waited := time.Since(l.where.asked)
+		l.mu.Unlock()
+		if waited < whereWait {
+			return // (gluetun has not looked yet: asked again in a second)
+		}
+	}
+	q := url.Values{}
+	switch {
+	case record != "":
+		q.Set("v", record)
+	case !cameUp && own != "": // the proxy part was started again on the same tunnel: what the one before it had looked up
+		q.Set("v", own)
+		q.Set("own", "1")
+		q.Set("age", strconv.Itoa(int(time.Since(ownAt).Seconds())))
+	}
+	if cameUp {
+		q.Set("up", "1")
+	}
+	if _, ok := askProxy("/exit-address?"+q.Encode(), 3*time.Second); !ok {
+		return // (the proxy part does not listen yet: told at the next look)
+	}
+	l.mu.Lock()
+	if cameUp {
+		l.whereOwn, l.whereOwnAt = "", time.Time{}
+	}
+	l.where = whereTold{vpn: c, proxy: p, ups: ups, upAt: upAt}
+	l.mu.Unlock()
+	if record != "" {
+		lg.Debug().Msg("the exit address on the status page is the VPN program's own record: nothing was asked through the VPN for it")
+	} else if cameUp {
+		lg.Debug().Msg("the VPN program has no record of the exit address: Coaxial looks it up itself, only when nothing plays")
+	}
+}
+
+// gluetunWhere: gluetun's record of the exit address, in the words the pages use (ip, city, region, country as
+// its two-letter code, org). "" when there is none; final: and asking again will not change that.
+func (l *launcher) gluetunWhere() (record string, final bool) {
+	l.mu.Lock()
+	key := l.ctlKey
+	l.mu.Unlock()
+	if nativeVPN || key == "" {
+		return "", true
+	}
+	data, status, err := l.askGluetunWait("GET", "/v1/publicip/ip", "", whereReadWait)
+	if err != nil {
+		return "", status != 0 // (answered with an error: an older gluetun, or a role that may not ask. No answer: perhaps not yet)
+	}
+	var in struct {
+		IP           string `json:"public_ip"`
+		City         string `json:"city"`
+		Region       string `json:"region"`
+		Country      string `json:"country"`
+		Organization string `json:"organization"`
+	}
+	if json.Unmarshal(data, &in) != nil || in.IP == "" {
+		return "", false // (empty until gluetun's own look-up has answered; emptied when its tunnel goes down)
+	}
+	out, _ := json.Marshal(map[string]string{"ip": in.IP, "city": in.City, "region": in.Region, "country": countryCode(in.Country), "org": in.Organization})
+	return string(out), true
 }
 
 // sawVPN notes one look at the VPN of child c: up, and the index of its interface (0: not known). It returns
@@ -774,6 +961,7 @@ func (l *launcher) sawVPN(c *child, up bool, link int) (again bool) {
 	}
 	if up && !l.vpnUp {
 		say("the VPN is up")
+		l.vpnUps++
 		// Looks can fail with the VPN fine (the health check is a program started for each look, and on a busy
 		// machine that can take too long, look after look). The same program on the same interface as before is
 		// the tunnel that was there all along, its address the same: the proxy part has nothing to be told.
@@ -782,6 +970,7 @@ func (l *launcher) sawVPN(c *child, up bool, link int) (again bool) {
 		}
 	} else if up && link != 0 && l.vpnLink != 0 && link != l.vpnLink {
 		l.vpnUpAt, again = time.Now(), l.proxy != nil
+		l.vpnUps++
 	} else if !up && l.vpnUp {
 		warn("the VPN is down; gluetun lets nothing out until it is back")
 	}
@@ -1078,7 +1267,7 @@ func (l *launcher) apiStatus(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	vpn := map[string]any{"up": up, "city": "", "country": "", "ip": "", "network": "", "ping_ms": 0, "program": map[string]string{
+	vpn := map[string]any{"up": up, "city": "", "country": "", "ip": "", "network": "", "ping_ms": 0, "address_from": "", "address_age_s": 0, "ping_age_s": 0, "program": map[string]string{
 		"version": prog.Version, "source": prog.Source, "digest": short(prog.Digest), "fetched_at": prog.FetchedAt}}
 	vpn["update"] = l.programUpdate()
 	if p := l.pickStatus(); p != nil {
@@ -1100,13 +1289,23 @@ func (l *launcher) apiStatus(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Providers, Playing []any
 		City, Country, IP  string
-		Network            string
-		Ping               int `json:"ping_ms"`
+		Network, Region    string
+		Ping               int    `json:"ping_ms"`
+		From               string `json:"address_from"`
+		Age                int64  `json:"address_age_s"`
+		PingAge            int64  `json:"ping_age_s"`
 	}
 	if data, ok := askProxy("/status", 8*time.Second); running && ok && json.Unmarshal(data, &in) == nil {
 		if up {
 			vpn["city"], vpn["country"], vpn["ip"], vpn["ping_ms"] = in.City, in.Country, in.IP, in.Ping
 			vpn["network"] = in.Network
+			vpn["address_from"], vpn["address_age_s"], vpn["ping_age_s"] = in.From, in.Age, in.PingAge
+		}
+		if in.From == "lookup" && in.IP != "" { // (kept for a proxy part started again on this tunnel: see tellWhere)
+			own, _ := json.Marshal(map[string]string{"ip": in.IP, "city": in.City, "region": in.Region, "country": in.Country, "org": in.Network})
+			l.mu.Lock()
+			l.whereOwn, l.whereOwnAt = string(own), time.Now().Add(-time.Duration(in.Age)*time.Second)
+			l.mu.Unlock()
 		}
 		if in.Providers != nil {
 			out["providers"] = in.Providers
@@ -1314,32 +1513,46 @@ func (l *launcher) options(dir, key string) *vpnOptions {
 
 // askGluetun asks gluetun's own control page (inside the container, with this start's key).
 func (l *launcher) askGluetun(method, path, body string) (string, error) {
+	data, _, err := l.askGluetunBody(method, path, body)
+	if err != nil {
+		return "", err
+	}
+	var v struct{ Status, Outcome string }
+	json.Unmarshal(data, &v)
+	return v.Status + v.Outcome, nil
+}
+
+// askGluetunBody: the same, giving the whole answer and its status (0: no answer).
+func (l *launcher) askGluetunBody(method, path, body string) ([]byte, int, error) {
+	return l.askGluetunWait(method, path, body, 10*time.Second)
+}
+
+// askGluetunWait: askGluetunBody, with the page given wait to answer.
+func (l *launcher) askGluetunWait(method, path, body string, wait time.Duration) ([]byte, int, error) {
 	l.mu.Lock()
 	key, running := l.ctlKey, l.vpn != nil
 	l.mu.Unlock()
 	if !running {
-		return "", errors.New("The VPN is not running")
+		return nil, 0, errors.New("The VPN is not running")
 	}
 	if key == "" {
-		return "", errors.New("gluetun's control page was set up differently in the extra VPN variables, so Coaxial cannot use it")
+		return nil, 0, errors.New("gluetun's control page was set up differently in the extra VPN variables, so Coaxial cannot use it")
 	}
 	req, _ := http.NewRequest(method, "http://127.0.0.1:8000"+path, strings.NewReader(body))
 	req.Header.Set("X-API-Key", key)
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	r, err := (&http.Client{Timeout: 10 * time.Second, Transport: controlTransport}).Do(req)
+	r, err := (&http.Client{Timeout: wait, Transport: controlTransport}).Do(req)
 	if err != nil {
-		return "", errors.New("gluetun's control page does not answer")
+		return nil, 0, errors.New("gluetun's control page does not answer")
 	}
 	defer r.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 	if r.StatusCode != 200 {
-		return "", fmt.Errorf("gluetun's control page answered %d", r.StatusCode)
+		return nil, r.StatusCode, fmt.Errorf("gluetun's control page answered %d", r.StatusCode)
 	}
-	var v struct{ Status, Outcome string }
-	json.Unmarshal(data, &v)
-	return v.Status + v.Outcome, nil
+	return data, 200, nil
 }
 
 // apiRefresh: "refresh the server list now", done by gluetun's own updater (PUT /v1/updater/status on its

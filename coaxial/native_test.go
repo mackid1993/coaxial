@@ -332,3 +332,35 @@ func TestNativeUpdateReadsZipAndTarGz(t *testing.T) {
 		t.Fatal("a broken archive was taken")
 	}
 }
+
+// Rule 1 in a native build: while something plays, or nothing has played for less than the quiet spell, the
+// VPN part's health check sends no test connection through the tunnel (it did once nothing had come through
+// for 15 s, at most every 10 s, through a stream's silences). It judges the tunnel by WireGuard's own
+// counters then; only after the quiet spell may it send its test connection.
+func TestNativeHealthSendsNothingWhilePlayingOrQuiet(t *testing.T) {
+	now := time.Now()
+	silent, hs := now.Add(-time.Minute), now.Add(-90*time.Second)
+	playing := tunnelGate{answered: true, playing: true}
+	inSpell := tunnelGate{answered: true}
+	quiet := tunnelGate{answered: true, quiet: true}
+	for _, tc := range []struct {
+		name            string
+		rxAt, handshake time.Time
+		g               tunnelGate
+		good, probe     bool
+	}{
+		{"a stream's silence, recent handshake", silent, hs, playing, true, false},
+		{"a stream's silence, old handshake: no verdict", silent, now.Add(-10 * time.Minute), playing, false, false},
+		{"inside the quiet spell", silent, hs, inSpell, true, false},
+		{"inside the quiet spell, old handshake: no verdict", silent, now.Add(-10 * time.Minute), inSpell, false, false},
+		{"no handshake yet while playing", silent, time.Time{}, playing, false, false},
+		{"data arriving", now, hs, quiet, true, false},
+		{"after the quiet spell", silent, hs, quiet, false, true},
+		{"the proxy part not started yet", silent, time.Time{}, tunnelGate{}, false, true},
+	} {
+		good, probe := healthJudge(now, tc.rxAt, tc.handshake, tc.g)
+		if good != tc.good || probe != tc.probe {
+			t.Errorf("%s: good %v, test connection %v; want %v, %v", tc.name, good, probe, tc.good, tc.probe)
+		}
+	}
+}

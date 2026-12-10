@@ -7,7 +7,7 @@
 //	                                                          advanced: what a provider needs handled (see advanced)
 //	  "ui":        {"port": 8195, "log_level": "detailed"}, the web interface and the health check; how much the
 //	                                                          log tells: detailed (also when not set), normal or quiet
-//	  "vpn":       {"service_provider": "", "type": "wireguard", ..., "update_hours": 0, "gluetun_version": "latest",
+//	  "vpn":       {"service_provider": "", "type": "wireguard", ..., "update_hours": 0, "gluetun_version": "v3.41.3",
 //	                "extra": {"ANY_GLUETUN_VARIABLE": "value"}}
 //	}
 //
@@ -35,6 +35,9 @@ const (
 	// set: gluetun downloads the list through the VPN on its timer whatever plays (rule 1 in AGENTS.md). The
 	// page's "Refresh server list" button does it when asked.
 	defaultUpdateHours = 0
+	// The gluetun release run when the settings name none: a release, not "latest" (gluetun's newest build,
+	// which can change under a running VPN at any time). Moved on by a new Coaxial, after it was tried.
+	defaultGluetunVersion = "v3.41.3"
 )
 
 // port: a port as written in the file or sent by the web page: a number, or text that should be one.
@@ -248,12 +251,15 @@ func (s *settings) updateHours() (int, bool) {
 
 var versionRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
 
-// gluetunVersion: which gluetun program runs ("gluetun_version" under "vpn"): "latest" (also when not
-// set) or a tag of gluetun's image such as "v3.41.3". ("builtin", from builds whose image held a copy of
-// gluetun, reads as "latest": this image holds none.)
+// gluetunVersion: which gluetun program runs ("gluetun_version" under "vpn"): defaultGluetunVersion when not
+// set, else a tag of gluetun's image such as "v3.41.3", or "latest" for its newest build. ("builtin", from
+// builds whose image held a copy of gluetun, reads as "latest", as it did before there was a default.)
 func (s *settings) gluetunVersion() (string, bool) {
 	v := strings.TrimSpace(s.VPN.Vars["gluetun_version"])
-	if v == "" || v == "builtin" {
+	if v == "" {
+		return defaultGluetunVersion, true
+	}
+	if v == "builtin" {
 		return "latest", true
 	}
 	return v, versionRe.MatchString(v)
@@ -500,7 +506,9 @@ func (s *settings) masked() map[string]any {
 			"port": p.Port, "connections": p.Connections, "live_tv": p.LiveTV, "advanced": p.Advanced.view()})
 	}
 	hours, _ := s.updateHours()
-	tag, _ := s.gluetunVersion()
+	// gluetun_version as saved, "" when none is: the page sends it back as it got it, so a version the user
+	// never chose is not written into the file and a newer Coaxial's default still reaches them.
+	tag := strings.TrimSpace(s.VPN.Vars["gluetun_version"])
 	vpn := map[string]any{"wireguard_private_key": "", "wireguard_private_key_set": false, "update_hours": hours, "gluetun_version": tag}
 	for k, v := range s.VPN.Vars {
 		if k == "update_hours" || k == "gluetun_version" {
@@ -729,7 +737,6 @@ const sampleSettings = `{
     "server_countries": "",
     "server_cities": "",
     "update_hours": 0,
-    "gluetun_version": "latest",
     "extra": {
       "TZ": "America/New_York"
     }

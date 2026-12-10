@@ -546,6 +546,7 @@ type channel struct {
 	cancel             context.CancelFunc
 	slow               int           // how far behind a reader may be on this channel now (see feed)
 	held               bool          // the source waits for the channel's only reader to catch up (see yield)
+	heldAt             float64       // when that wait began (0: not waiting), for the log
 	moved              chan struct{} // woken when that reader took video, or a reader came or left
 }
 
@@ -658,16 +659,25 @@ func (ch *channel) yield(data []byte) bool {
 	return ok
 }
 
-// waits: whether the source still waits for the channel's only reader (see yield). It stops waiting once that
-// reader is under half of what it may be behind, and at once when the reader has left, a second reader is on
-// the channel (a slow reader is then cut as before, see feed) or the channel is let go. (mu held)
+// waits: whether the source still waits for the channel's only reader (see yield). It stops waiting as soon as
+// that reader is back within what it may be behind, so the provider is read again as the player reads, the way
+// a provider's connection to a player straight at it opens again as soon as the player reads. (It used to wait
+// until the reader was under half of that: with a player that keeps a large buffer, the provider's connection
+// then stayed shut for many seconds at a time, and a provider that does not wait for a live client skipped
+// or stalled that stream.) It stops waiting at once when the reader has left, a second reader is on the
+// channel (a slow reader is then cut as before, see feed) or the channel is let go. (mu held)
 func (ch *channel) waits() bool {
 	if ch.held && !ch.done && len(ch.readers) == 1 && ch.ctx.Err() == nil {
 		for rd := range ch.readers {
-			ch.held = rd.n > rd.given+ch.slow/2
+			ch.held = rd.n > rd.given+ch.slow
 		}
 	} else {
 		ch.held = false
+	}
+	if !ch.held && ch.heldAt != 0 {
+		lg.Info().Str("channel", ch.id).Float64("waited_s", round1(mono()-ch.heldAt)).
+			Msgf("channel %s: its player took video again, and the provider is read again after %.1f s", ch.id, mono()-ch.heldAt)
+		ch.heldAt = 0
 	}
 	return ch.held
 }
@@ -736,12 +746,18 @@ func (ch *channel) feed(data []byte) {
 		}
 		late := rd.n > farBehind+rd.given || (rd.behindAt != 0 && now-rd.behindAt > behindSeconds)
 		if late && alone {
+			if !ch.held {
+				ch.heldAt = now
+				lg.Info().Str("channel", ch.id).Str("device", rd.who).Int("waiting_kb", (rd.n-rd.given)/1024).
+					Msgf("channel %s: its only player is %d KB behind; the provider is not read until it takes more", ch.id, (rd.n-rd.given)/1024)
+			}
 			ch.held, late = true, false
 		}
 		if late {
 			lg.Warn().Str("channel", ch.id).Str("device", rd.who).Msg("a reader was too slow to keep up with its channel and was disconnected")
 			rd.end(true)
 			delete(ch.readers, rd)
+			stampPlayed(now)
 			ch.dropIfEmpty()
 		} else {
 			rd.push(data)
@@ -851,12 +867,14 @@ func (ch *channel) join(first bool) *reader {
 		lg.Debug().Str("channel", ch.id).Int("kb", rd.n/1024).Msgf("a reader joined a channel and was given %d KB to start%s", rd.n/1024, extra)
 	}
 	ch.readers[rd] = true
-	ch.nudge() // (a source that waited for the only reader has two now)
+	stampPlayed(mono()) // (rule 1: a reader added is something playing, however soon it leaves)
+	ch.nudge()          // (a source that waited for the only reader has two now)
 	return rd
 }
 
 func (ch *channel) leave(rd *reader) { // (mu held)
 	delete(ch.readers, rd)
+	stampPlayed(mono())
 	ch.nudge() // (a source that waited for this reader does not any more)
 	if len(ch.readers) > 0 || ch.done {
 		return
@@ -1187,6 +1205,7 @@ func (vw *viewWatch) see(data []byte, began, now float64, rd *reader, provider s
 	}
 	if waited > vw.gap {
 		vw.gap, vw.gapAt = waited, since
+		carriedWait(waited) // (a sum for the record of the VPN servers: carried.go)
 	}
 	took := now - began
 	if took > vw.slow {
@@ -1204,6 +1223,9 @@ func (vw *viewWatch) see(data []byte, began, now float64, rd *reader, provider s
 		}
 		if spare <= 0 {
 			vw.dry++
+			if -spare > carriedBehindS {
+				carriedBehind.Add(1)
+			}
 			if vw.drySaid == 0 || now-vw.drySaid >= viewSayGap {
 				vw.drySaid = now
 				lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", provider).Float64("behind_s", round1(-spare)).
@@ -1223,6 +1245,7 @@ func (vw *viewWatch) see(data []byte, began, now float64, rd *reader, provider s
 			}
 			if d > 0 && d < 60 {
 				vw.span += d
+				carriedMS.Add(int64(d * 1000))
 			}
 		}
 		vw.pcr, vw.have = v, true

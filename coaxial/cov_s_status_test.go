@@ -33,6 +33,8 @@ func cvsWorld(t *testing.T) {
 	keptValues["ping"] = &keptValue{at: mono(), value: 20.0}
 	startNotes, lastPlayed = nil, 0
 	mu.Unlock()
+	kPlayedAt := playedAt.Swap(0)
+	t.Cleanup(func() { playedAt.Store(kPlayedAt) })
 	kFile, kFD := namesFile, namesFD
 	namesFile, namesFD = "", nil
 	t.Cleanup(func() {
@@ -161,6 +163,13 @@ func cvsForgetWhere() { mu.Lock(); delete(keptValues, "where"); mu.Unlock() }
 // leaves nothing, and a new address is said in the log.
 func TestCovSPublicAddressLookUp(t *testing.T) {
 	cvsWorld(t)
+	longQuiet(t) // (the look-up is made only once nothing has played for a quiet spell: here that was long ago)
+	mu.Lock()
+	wasHanded := whereHanded
+	whereHanded = false // (and only where the VPN program has no record of its own to hand over)
+	mu.Unlock()
+	wasSocks := socksMoved.Swap(0)
+	t.Cleanup(func() { mu.Lock(); whereHanded = wasHanded; mu.Unlock(); socksMoved.Store(wasSocks) })
 	log := captureLog(t)
 	var status atomic.Int32
 	var ip atomic.Value
@@ -523,7 +532,7 @@ func TestCovSStatusPageNotWorking(t *testing.T) {
 	}
 	cvsHas(t, "page", body, `<header class="down">`, "The proxy is NOT working yet.", `<li>the settings have &lt;bad&gt; &quot;text&quot;</li>`,
 		"<li>a second problem</li>", "These providers were left out", "<li><b>Left &amp; Out</b>: no &lt;address&gt;</li>",
-		"The proxy could not look up its public address just now.", "<h2>Your providers</h2>None loaded.", "<h2>Playing right now</h2>Nothing.<p")
+		"The address the internet sees is not known yet.", "<h2>Your providers</h2>None loaded.", "<h2>Playing right now</h2>Nothing.<p")
 	cvsHasNot(t, "page", body, "No provider is set up", "The proxy is working", "The internet sees you as", "Type this into your player", "add an Xtream login")
 
 	mu.Lock()
@@ -568,7 +577,7 @@ func TestCovSStatusPageProviders(t *testing.T) {
 	cvsHas(t, "page", body, `<header class="">`, "The proxy is working.<small>6 providers are loaded.</small>", "<li><b>Golf</b>: its port is taken</li>",
 		"<dt>The internet sees you as</dt><dd>192.0.2.50</dd><dt>Location</dt><dd>Testville, ZZ</dd><dt>Network</dt><dd>AS64500 Example &lt;Net&gt;</dd>",
 		"This should be your VPN, not your home.", "add an Xtream login with that address")
-	cvsHasNot(t, "page", body, "NOT working", "None loaded.", "could not look up")
+	cvsHasNot(t, "page", body, "NOT working", "None loaded.", "not known yet")
 
 	a := cvsCard(t, body, "Alpha")
 	cvsHas(t, "Alpha", a, `<span class="pill good">Active</span><span class="pill">MPEG-TS</span>`, "<code>http://tv.example:18811</code>",

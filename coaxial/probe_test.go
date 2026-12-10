@@ -53,22 +53,27 @@ func TestProbeRanking(t *testing.T) {
 	}
 }
 
-// A server only somewhat faster than the one in use is moved to after two full rounds, not one.
-func TestBetterAfterTwoRounds(t *testing.T) {
+// A server clearly faster than the one in use is moved to after three full rounds, not one or two (aheadNeed).
+// (It was TestBetterAfterTwoRounds while the rule was "15 ms closer, two rounds running".)
+func TestBetterAfterThreeRounds(t *testing.T) {
 	fakePings(t, map[string]float64{"192.0.2.1": 4, "192.0.2.2": 30, "192.0.2.3": 25}, nil)
 	l := &launcher{dir: t.TempDir(), pickLoaded: true}
 	fakeServers(t, l)
 	l.pick = picked{Key: pickKey(l.set.vpnEnv()), Env: "SERVER_NAMES=NY#2", Name: "NY#2"}
 	l.probeRound(true)
-	if l.better == nil || l.better.Name != "NY#1" || !strings.Contains(l.betterWhy, "answers in") {
+	if l.better == nil || l.better.Name != "NY#1" || !strings.Contains(l.betterWhy, "clearly better") {
 		t.Fatalf("better: %+v (%q)", l.better, l.betterWhy)
 	}
 	if l.betterReady() {
 		t.Errorf("ready to move after one round")
 	}
 	l.probeRound(true)
+	if l.betterReady() {
+		t.Errorf("ready to move after two rounds")
+	}
+	l.probeRound(true)
 	if !l.betterReady() {
-		t.Errorf("not ready to move after two rounds")
+		t.Errorf("not ready to move after three rounds: %s", l.stayText)
 	}
 	if len(l.probeList) != 3 {
 		t.Errorf("%d servers pinged, want the 3 in New York", len(l.probeList))

@@ -103,7 +103,7 @@ func TestVRPickTakesTurnsBetweenBusyServersAndStays(t *testing.T) {
 			best = l.better.Name
 		}
 		l.mu.Unlock()
-		if best == "" {
+		if best == "" && round == 1 { // (from the second round on a server that jumps about is not "clearly better": its own swing widens the margin)
 			t.Fatalf("round %d: no server was found better although one answers 20 ms sooner", round)
 		}
 		if ready {
@@ -112,16 +112,20 @@ func TestVRPickTakesTurnsBetweenBusyServersAndStays(t *testing.T) {
 	}
 }
 
-// Real answer times spread: a busy server in use answers in 20 to 60 ms (median 23), a quieter one in 9 to 30 ms
-// (median 10). 13 ms is inside the margin (probeCloser), so nothing is better, round after round. A server that
-// really is closer (median 45 against 12, with the same spread) is ready after two full rounds and not after one.
+// Real answer times spread: a busy server in use answers in 20 to 60 ms (median 23), another in 19 to 40 ms
+// (median 22). 1 ms is inside the margin (2 ms, and a tenth of 23), so nothing is better, round after round. A
+// server that really is closer (median 45 against 12, with the same spread) is ready after three full rounds and
+// not after one or two. (The margin was a fixed 15 ms, and the count two, before the record of the servers.)
 func TestVRPickSpreadInsideTheMarginStays(t *testing.T) {
 	cur := []float64{20, 22, 35, 21, 24, 60, 23, 22, 21, 25}
 	quiet := []float64{9, 10, 11, 9, 30, 10, 12, 10, 9, 11}
-	far := 0.0
+	far, near := 0.0, true
 	vrPings(t, func(ip string, round, ping int) (float64, bool) {
 		switch ip {
 		case "192.0.2.1":
+			if near {
+				return cur[ping%10] - 1, false
+			}
 			return quiet[ping%10] + 2, false
 		case "192.0.2.2":
 			return cur[ping%10] + far, false
@@ -132,10 +136,10 @@ func TestVRPickSpreadInsideTheMarginStays(t *testing.T) {
 	for round := 1; round <= 3; round++ {
 		l.probeRound(true)
 		if l.better != nil {
-			t.Fatalf("round %d: %s called better (%s); medians 12 and 23 ms are inside the %.0f ms margin", round, l.better.Name, l.betterWhy, probeCloser)
+			t.Fatalf("round %d: %s called better (%s); medians 22 and 23 ms are inside the margin", round, l.better.Name, l.betterWhy)
 		}
 	}
-	far = 22 // the server in use now answers in about 45 ms
+	far, near = 22, false // the server in use now answers in about 45 ms, the other in 12
 	l = vrPicker(t, true)
 	l.probeRound(true)
 	if l.better == nil || l.better.Name != "NY#1" {
@@ -145,8 +149,12 @@ func TestVRPickSpreadInsideTheMarginStays(t *testing.T) {
 		t.Errorf("ready to move after one round")
 	}
 	l.probeRound(true)
+	if l.betterReady() {
+		t.Errorf("ready to move after two rounds")
+	}
+	l.probeRound(true)
 	if !l.betterReady() {
-		t.Errorf("a server 33 ms closer two full rounds running is not ready")
+		t.Errorf("a server 33 ms closer three full rounds running is not ready: %s", l.stayText)
 	}
 }
 
@@ -209,7 +217,7 @@ func TestVRPickAllPingsLostMovesNowhere(t *testing.T) {
 }
 
 // The pings of the server in use alone (probeRound(false)) bring its line up to date but are not full rounds:
-// a better server is ready by its answer time only after two full rounds.
+// a better server is ready by its answer time only after three full rounds.
 func TestVRPickInUseRoundsAreNotFullRounds(t *testing.T) {
 	vrPings(t, func(ip string, _, ping int) (float64, bool) {
 		return map[string]float64{"192.0.2.1": 4, "192.0.2.2": 30, "192.0.2.3": 25}[ip] + float64(ping%3)*0.1, false
@@ -222,8 +230,13 @@ func TestVRPickInUseRoundsAreNotFullRounds(t *testing.T) {
 		t.Errorf("ready to move after one full round and two rounds of the server in use alone")
 	}
 	l.probeRound(true)
+	l.probeRound(false)
+	if l.betterReady() {
+		t.Errorf("ready to move after two full rounds and three rounds of the server in use alone")
+	}
+	l.probeRound(true)
 	if !l.betterReady() {
-		t.Errorf("not ready after two full rounds")
+		t.Errorf("not ready after three full rounds: %s", l.stayText)
 	}
 }
 
@@ -317,8 +330,9 @@ func TestVRSwitchLeavesALockedAccountsServer(t *testing.T) {
 		l.pick = picked{Key: pickKey(l.set.vpnEnv()), Env: "SERVER_NAMES=NY#2", Name: "NY#2"}
 		l.probeRound(true)
 		l.probeRound(true)
+		l.probeRound(true)
 		if !l.betterReady() {
-			t.Fatalf("locked %v: a server 36 ms closer two rounds running is not ready", locked)
+			t.Fatalf("locked %v: a server 36 ms closer three rounds running is not ready", locked)
 		}
 		l.switchServer(false)
 		if moved := len(l.probeSkip) > 0; moved == locked {

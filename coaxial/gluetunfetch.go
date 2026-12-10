@@ -617,12 +617,17 @@ func oldBinGone(dir string) { os.RemoveAll(filepath.Join(dir, "gluetun", "bin"))
 
 func writeWhole(file string, v any) error {
 	data, _ := json.MarshalIndent(v, "", "  ")
+	return writeData(file, append(data, '\n'))
+}
+
+// writeData is writeWhole for text that is already made.
+func writeData(file string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(file), ".fetch-*.tmp")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(append(data, '\n'))
+	_, err = tmp.Write(data)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -1149,7 +1154,7 @@ func (l *launcher) checkProgram(who string) map[string]any {
 	l.mu.Lock()
 	s := l.set
 	l.mu.Unlock()
-	tag := "latest"
+	tag := defaultGluetunVersion
 	if s != nil {
 		tag, _ = s.gluetunVersion()
 	}
@@ -1253,6 +1258,7 @@ func (l *launcher) watchProgram() {
 		}
 		downSince, keptNoted = time.Time{}, false
 		mended.sawUp()
+		l.playTick(false) // (what the proxy part carried goes into the record of the server in use: asked locally, decides nothing)
 		if works != "" && works != good {
 			writeWhole(filepath.Join(bin, "good.json"), map[string]string{"digest": works})
 			good = works

@@ -298,7 +298,8 @@ func TestCovGSwitchNotStarted(t *testing.T) {
 }
 
 // The tick: nothing without settings; the server in use alone is pinged when its hour is up and the full round's
-// is not; and a server chosen earlier is dropped, file and all, once the settings name no city.
+// is not; and a server chosen earlier is not used once the settings name no city, but stays in the record under
+// the settings it was chosen for.
 func TestCovGProbeTick(t *testing.T) {
 	l := &launcher{dir: t.TempDir(), pickLoaded: true, probeAsked: true}
 	l.probeTick(time.Hour)
@@ -321,13 +322,18 @@ func TestCovGProbeTick(t *testing.T) {
 		t.Errorf("in use pinged at %v, full round at %v (was %v), %d in the list", l.probeInUseAt, l.probeAt, full, len(l.probeList))
 	}
 
-	file := pickFile(l.dir)
+	file := pickFile(l.dir) // (one left by an older build: it is no longer what holds the choice)
 	os.MkdirAll(filepath.Dir(file), 0o755)
 	writeWhole(file, l.pick)
+	key := l.pick.Key
+	recSaveChoice(l)
 	l.set = cvgVPN(t, `{"service_provider":"fakevpn","type":"wireguard","gluetun_version":"builtin"}`)
 	l.probeAsked = true
 	l.probeTick(0)
-	if _, err := os.Stat(file); !os.IsNotExist(err) || l.pick.Env != "" || l.probeList != nil || l.probeKey != "" {
-		t.Errorf("no city any more: file %v, chosen %q, list %v", err, l.pick.Env, l.probeList)
+	if l.pick.Env != "" || l.probeList != nil || l.probeKey != "" {
+		t.Errorf("no city any more: chosen %q, list %v", l.pick.Env, l.probeList)
+	}
+	if kept := recSavedChoice(l.dir, "fakevpn", key); kept != "SERVER_NAMES=NY#2" { // (it used to be deleted here)
+		t.Errorf("no city any more: the record holds %q for the settings before, want the server chosen for them kept", kept)
 	}
 }
