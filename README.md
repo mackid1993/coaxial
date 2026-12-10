@@ -933,7 +933,7 @@ from, at download, so no gluetun version is assumed:
   up and one not read yet as not checked. The exit address is the one the VPN program (gluetun) found when its tunnel came up, read inside the container:
   coaxial sends nothing through the VPN for it. Where there is no such record (a native build, or a gluetun control
   page you set up yourself under `vpn.extra`), coaxial looks the address up at `ipinfo.io` through the VPN, and only once
-  nothing has played for 10 minutes. The VPN ping waits for those 10 minutes too. Until then the last answer is shown
+  nothing has played for 10 minutes. The VPN ping is measured whenever nothing is playing, and never while something is. Until then the last answer is shown
   with its age. Channel names come from each
   provider's channel list: fetched once a day after an hour with nothing playing, or with the button on the provider's
   card, and kept in `names.json` in the config folder.

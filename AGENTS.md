@@ -25,7 +25,8 @@ the VPN. It is a proxy, not a player (rule 19).
    tunnel. Only where there is no such record (a native build, a control page the user set up
    differently, a gluetun that does not answer the question) does Coaxial look the address up itself,
    and then only after the quiet spell, never because the VPN has just come up. The
-   status page's ping to the VPN server waits for the quiet spell too. Meanwhile the page shows the
+   status page's ping to the VPN server (three small packets) goes whenever nothing plays, at once after a
+   start too, and never while something plays (`pingFree`). Meanwhile the page shows the
    last answer and its age, or says the address is not known yet (`tunnelQuiet`, `whereAmI` in
    `status.go`). A known limit: gluetun's own checks of its tunnel still run while something plays (a
    ping every minute, a name look-up with an encrypted connection every 5 minutes, both through the

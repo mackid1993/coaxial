@@ -458,7 +458,7 @@ TestSocksVPNChangedClosesTunnels 0.10
 TestSocksWatchLoopWaitsForAQuietSpellOfTraffic 180.07
 TestStatusAsksNothingThroughTheTunnelWhilePlaying 13.22
 TestStatusPageAsksNoProviderWhilePlaying 2.30
-TestStatusPingWaitsForAQuietSpell 6.81
+TestStatusPingOnlyWhileNothingPlays 6.81
 TestStatusSaysWhyTheVPNIsNotStarted 0.00
 TestSwap 0.00
 TestSwitchThatFailsGoesBack 2.00

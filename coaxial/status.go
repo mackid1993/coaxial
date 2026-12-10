@@ -120,7 +120,9 @@ func kept(name string, keep float64, ask func(context.Context) (any, error)) any
 // control page inside the container and hands it over here (/exit-address). Nothing of Coaxial's goes through
 // the tunnel for it. Only where there is no such record (a native build, a control page the user set up
 // differently, a gluetun that does not answer the question) does Coaxial look the address up itself, and then
-// only under tunnelQuiet, never at the coming up of the VPN. The ping is made under tunnelQuiet too. In between, the page shows the last answer and how old it is.
+// only under tunnelQuiet, never at the coming up of the VPN. The ping is made whenever nothing plays (pingFree),
+// at once after a start too, and never while something plays. In between, the page shows the last answer and how
+// old it is.
 
 // whereHanded: the address in keptValues["where"] is the VPN program's own record, handed over by the launcher
 // (mu). While it is, Coaxial never looks the address up itself.
@@ -141,6 +143,25 @@ func tunnelQuiet() bool {
 	defer mu.Unlock()
 	return mono()-math.Max(lastPlayedAt(), quietFrom) >= quietSpell.Seconds()
 }
+
+// pingFree: the status page's ping (three small packets) may go: nothing plays or records right now, an app's
+// traffic is not going through the SOCKS5 proxy, and the launcher is not between channels of a viewer (a
+// channel left in the last few seconds). Right after a start, with nothing playing, it goes at once.
+func pingFree() bool {
+	if len(playingNow()) > 0 {
+		return false
+	}
+	if idle := socksIdle(); idle >= 0 && idle < socksBusy {
+		return false
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return lastPlayedAt() == 0 || mono()-lastPlayedAt() >= pingAfterPlay
+}
+
+// pingAfterPlay: seconds after something last played before the page's ping goes again (a viewer changing
+// channel is between two channels for about this long).
+var pingAfterPlay = 10.0
 
 // whereKnown: the exit address last learned (nil: not known), asking nobody.
 func whereKnown() any {
@@ -225,10 +246,10 @@ func addressHanded(record string, own bool, age float64, cameUp bool) {
 var pingVPN = vpnPing
 
 // lastPing: the round trip to the VPN server for the pages, in ms, and how many seconds ago it was measured.
-// It is measured again when the last is 30 s old, only under tunnelQuiet (the packets go into the tunnel); wait:
-// the caller waits for a measurement that is under way.
+// It is measured again when the last is 30 s old, whenever nothing plays (pingFree; the packets go into the
+// tunnel); wait: the caller waits for a measurement that is under way.
 func lastPing(wait bool) (ms, age float64, ok bool) {
-	if tunnelQuiet() {
+	if pingFree() {
 		ask := func() {
 			kept("ping", 30, func(context.Context) (any, error) {
 				if ms, ok := pingVPN(); ok {
@@ -719,9 +740,9 @@ func statusPage(w http.ResponseWriter, r *http.Request) {
 		}
 		mu.Unlock()
 		if handed {
-			add(`<p class="note">The address is the one the VPN program found when it connected, %s. The ping is measured only when nothing has played for a while.</p>`, ago(learned))
+			add(`<p class="note">The address is the one the VPN program found when it connected, %s. The ping is measured only while nothing plays.</p>`, ago(learned))
 		} else {
-			add(`<p class="note">The address was looked up %s. It is looked up again, and the ping measured, only when nothing has played for a while.</p>`, ago(learned))
+			add(`<p class="note">The address was looked up %s. It is looked up again only when nothing has played for a while; the ping is measured only while nothing plays.</p>`, ago(learned))
 		}
 	} else {
 		add(`The address the internet sees is not known yet. Coaxial looks it up only when nothing has played for a while, so that nothing of its own travels beside your video.<p class="note">The VPN container still blocks all traffic when the VPN is down, so nothing leaves from your home address.</p>`)

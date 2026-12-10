@@ -340,7 +340,7 @@
     setText($('#vpn-net'), net); $('#vpn-net').hidden = !net; $('#vpn-net').title = vpn.network || '';
     setText($('#vpn-sub'), !finding && vpn.up && place && net ? 'Your streams leave through ' + place + ', on ' + net + '.' : $('#vpn-sub').textContent);
     paintProgram(vpn);
-    // (0: not measured yet. The page's own ping waits until nothing has played for a while; until then the last
+    // (0: not measured yet. The page's own ping is held while something plays; until then the last
     // check of the servers gives it, ping_from "check".)
     var hasPing = vpn.up && vpn.ping_ms > 0;
     setText($('#vpn-ping'), hasPing ? String(Math.round(vpn.ping_ms)) : (vpn.up ? 'not measured yet' : 'n/a'));
@@ -349,7 +349,7 @@
     var pingOld = hasPing && (byCheck || vpn.ping_age_s >= 90);
     setText($('#vpn-ping-age'), pingOld ? (byCheck ? 'from the server check ' : 'measured ') + since(vpn.ping_age_s) : ''); $('#vpn-ping-age').hidden = !pingOld;
     $('#vpn-ping-age').title = byCheck ? 'Measured by the last check of the servers.' :
-      (pingOld ? 'The ping is measured only when nothing has played for a while.' : (hasPing ? '' : 'The ping is measured once nothing has played for a while, or by a check of the servers.'));
+      (pingOld ? 'The ping is measured only while nothing plays.' : (hasPing ? '' : 'The ping is measured while nothing plays, or by a check of the servers.'));
     drawSpark();
 
     var devices = {};

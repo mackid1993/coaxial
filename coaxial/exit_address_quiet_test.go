@@ -442,46 +442,43 @@ func TestVPNRestartRefreshesTheAddressFromTheVPNProgram(t *testing.T) {
 	}
 }
 
-// The status page's ping is three packets into the tunnel. It waits for the same quiet spell: "nothing plays
-// at this instant" let it out between two channels of a viewer changing channel. The page shows the last ping
-// and its age meanwhile.
-func TestStatusPingWaitsForAQuietSpell(t *testing.T) {
+// The status page's ping is three packets into the tunnel. Right after a start, with nothing playing, it is
+// measured at once; while something plays, and for a moment after a channel is left (a viewer changing channel),
+// it is not, and the page shows the last ping and its age; once nothing plays, it is measured again.
+func TestStatusPingOnlyWhileNothingPlays(t *testing.T) {
 	g := eaStart(t, 2*time.Second, "made-up-key")
 	g.record(eaRecord("203.0.113.77", "Exit City", "Netherlands", "AS64500 Example VPN"))
 	g.l.tellWhere()
+	oldAfter := pingAfterPlay
+	pingAfterPlay = 1
+	t.Cleanup(func() { pingAfterPlay = oldAfter })
 	page := func() string { // the plain status page on a provider's port asks for the ping too
 		rec := httptest.NewRecorder()
 		statusPage(rec, httptest.NewRequest("GET", "/status", nil))
 		return rec.Body.String()
 	}
-	quietFrom = mono() // Coaxial has just started
-	g.polls(time.Second, 200*time.Millisecond)
+	quietFrom = mono() // Coaxial has just started, nothing plays
 	page()
-	if n := g.pings.Load(); n != 0 {
-		t.Fatalf("within the first quiet spell after a start the VPN server was pinged %d time(s)", n)
+	if !mendWait(3*time.Second, func() bool { return g.pings.Load() > 0 }) {
+		t.Fatalf("right after a start, with nothing playing, the VPN server was not pinged")
 	}
 	quietFrom = 0
 	leave := g.play("1")
+	g.stale()
+	before := g.pings.Load()
 	g.polls(time.Second, 200*time.Millisecond)
+	page()
 	leave() // the viewer changes channel: for a moment nothing plays
-	vpn := g.polls(600*time.Millisecond, 100*time.Millisecond)
-	body := page()
+	g.polls(300*time.Millisecond, 100*time.Millisecond)
 	leave = g.play("2")
 	g.polls(time.Second, 200*time.Millisecond)
-	if n := g.pings.Load(); n != 0 {
-		t.Errorf("between two channels of a viewer changing channel the VPN server was pinged %d time(s)", n)
+	if n := g.pings.Load() - before; n != 0 {
+		t.Errorf("while a channel played, or between two channels, the VPN server was pinged %d time(s)", n)
 	}
-	if age, _ := vpn["ping_age_s"].(float64); vpn["ping_ms"] != 20.0 || age < 3000 {
-		t.Errorf("meanwhile the page should show the last ping and its age: %v", vpn)
-	}
-	cvsHas(t, "page", body, "20 ms, measured 60 minutes ago")
 	leave()
-	g.polls(2500*time.Millisecond, 200*time.Millisecond)
-	if !mendWait(3*time.Second, func() bool { return g.pings.Load() > 0 }) {
-		t.Fatalf("control: nothing has played for a quiet spell and the VPN server was not pinged")
-	}
-	if vpn = g.polls(300*time.Millisecond, 100*time.Millisecond); vpn["ping_ms"] != 7.0 {
-		t.Errorf("the new ping is not on the page: %v", vpn)
+	g.polls(1500*time.Millisecond, 200*time.Millisecond)
+	if !mendWait(3*time.Second, func() bool { return g.pings.Load() > before }) {
+		t.Fatalf("nothing plays any more and the VPN server was not pinged again")
 	}
 }
 

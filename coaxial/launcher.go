@@ -1301,7 +1301,7 @@ func (l *launcher) apiStatus(w http.ResponseWriter, r *http.Request) {
 			vpn["city"], vpn["country"], vpn["ip"], vpn["ping_ms"] = in.City, in.Country, in.IP, in.Ping
 			vpn["network"] = in.Network
 			vpn["address_from"], vpn["address_age_s"], vpn["ping_age_s"] = in.From, in.Age, in.PingAge
-			// The page's own ping waits for the quiet spell (rule 1). Until it has one, or when the last check of
+			// The page's own ping is held while something plays (rule 1). Until it has one, or when the last check of
 			// the servers is more recent, the check's reading of the server in use is shown: its pings go beside
 			// the tunnel, not through it.
 			if ms, age, ok := l.checkPing(); ok && (in.Ping <= 0 || age < in.PingAge) {
