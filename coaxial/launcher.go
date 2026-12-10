@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -1300,6 +1301,12 @@ func (l *launcher) apiStatus(w http.ResponseWriter, r *http.Request) {
 			vpn["city"], vpn["country"], vpn["ip"], vpn["ping_ms"] = in.City, in.Country, in.IP, in.Ping
 			vpn["network"] = in.Network
 			vpn["address_from"], vpn["address_age_s"], vpn["ping_age_s"] = in.From, in.Age, in.PingAge
+			// The page's own ping waits for the quiet spell (rule 1). Until it has one, or when the last check of
+			// the servers is more recent, the check's reading of the server in use is shown: its pings go beside
+			// the tunnel, not through it.
+			if ms, age, ok := l.checkPing(); ok && (in.Ping <= 0 || age < in.PingAge) {
+				vpn["ping_ms"], vpn["ping_age_s"], vpn["ping_from"] = ms, age, "check"
+			}
 		}
 		if in.From == "lookup" && in.IP != "" { // (kept for a proxy part started again on this tunnel: see tellWhere)
 			own, _ := json.Marshal(map[string]string{"ip": in.IP, "city": in.City, "region": in.Region, "country": in.Country, "org": in.Network})
@@ -1322,6 +1329,21 @@ func (l *launcher) apiStatus(w http.ResponseWriter, r *http.Request) {
 		out["providers"] = list
 	}
 	writeJSON(w, 200, out)
+}
+
+// checkPing: the last check of the servers' reading of the server in use, in ms, and how many seconds ago.
+func (l *launcher) checkPing() (ms int, age int64, ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.probeAt.IsZero() || l.set == nil || l.probeKey != pickKey(l.set.vpnEnv()) {
+		return 0, 0, false
+	}
+	for _, p := range l.probeList {
+		if p.env == l.pick.Env && p.Median > 0 && p.Loss < 100 {
+			return max(1, int(math.Round(p.Median))), int64(time.Since(l.probeAt).Seconds()), true
+		}
+	}
+	return 0, 0, false
 }
 
 // ---------------------------------------------------------------------------
