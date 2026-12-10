@@ -174,10 +174,22 @@ func leadsHome(ctx context.Context, host string) (bool, error) {
 
 type guardKey struct{}
 
+// providerRcvBuf: the receive buffer of a connection to a provider, set before it connects. Left to the kernel,
+// it grew to 3.6 to 27 MB, and the provider was offered room to push a whole segment of video (2 to 7 MB) through
+// the VPN in one burst at full speed after each idle second; on that path 8 to 63% of a burst's packets came out
+// of order, and the provider fell a send cycle behind (a silence of about 12 s, then two segments at once). A
+// player straight at the provider never offers that much room: the provider sends in steps as the player
+// acknowledges. This does the same. 1 MB (the kernel keeps twice that, about half of it offered as the window)
+// still carries far more than any stream: at 15 ms to the server, hundreds of Mbit/s. 0: the kernel's own.
+var providerRcvBuf = 1 << 20
+
 // The private-address check happens at connect time, on the address actually dialed.
-var dialer = &net.Dialer{Timeout: connectWait, ControlContext: func(ctx context.Context, _, addr string, _ syscall.RawConn) error {
+var dialer = &net.Dialer{Timeout: connectWait, ControlContext: func(ctx context.Context, network, addr string, c syscall.RawConn) error {
 	if host, _, _ := net.SplitHostPort(addr); ctx.Value(guardKey{}) != nil && isPrivate(host) {
 		return &refused{status: 403}
+	}
+	if providerRcvBuf > 0 && strings.HasPrefix(network, "tcp") {
+		c.Control(func(fd uintptr) { syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, providerRcvBuf) })
 	}
 	return nil
 }}
