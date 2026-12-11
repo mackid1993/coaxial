@@ -183,14 +183,26 @@ type guardKey struct{}
 // still carries far more than any stream: at 15 ms to the server, hundreds of Mbit/s. 0: the kernel's own.
 var providerRcvBuf = 1 << 20
 
+// providerWindow: the most a provider connection offers as its window (Linux). With the 1 MB buffer the kernel
+// still picked anywhere from 400 to 600 KB, and the provider sends a whole window each round trip: at 5 to 7 ms
+// to the server, every segment came at 660 to 880 Mbit/s, and some of those bursts lost packets (refilled a
+// round trip later, hundreds of packets held out of order meanwhile). Nights the kernel picked 400 KB ran clean.
+// 256 KB is a fixed 300 to 400 Mbit/s at those distances, a 7 MB segment in about 0.2 s; at 50 ms, 40 Mbit/s.
+var providerWindow = 256 << 10
+
 // The private-address check happens at connect time, on the address actually dialed.
 var dialer = &net.Dialer{Timeout: connectWait, ControlContext: func(ctx context.Context, network, addr string, c syscall.RawConn) error {
 	if host, _, _ := net.SplitHostPort(addr); ctx.Value(guardKey{}) != nil && isPrivate(host) {
 		return &refused{status: 403}
 	}
-	if providerRcvBuf > 0 && strings.HasPrefix(network, "tcp") {
+	if strings.HasPrefix(network, "tcp") {
 		c.Control(func(fd uintptr) {
-			syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, providerRcvBuf)
+			if providerRcvBuf > 0 {
+				syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, providerRcvBuf)
+			}
+			if providerWindow > 0 {
+				clampWindow(int(fd))
+			}
 		})
 	}
 	return nil
