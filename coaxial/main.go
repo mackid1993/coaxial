@@ -181,7 +181,13 @@ type guardKey struct{}
 // player straight at the provider never offers that much room: the provider sends in steps as the player
 // acknowledges. This does the same. 1 MB (the kernel keeps twice that, about half of it offered as the window)
 // still carries far more than any stream: at 15 ms to the server, hundreds of Mbit/s. 0: the kernel's own.
-var providerRcvBuf = 1 << 20
+// Measured on a live connection (Dec 10): with 1 MB asked for, the kernel kept 2 MB and offered the provider a
+// window of 573 to 606 KB, about 29% of what it kept, and a window clamp (providerWindow), set before connect
+// or after, did not hold the window under it there. The window follows the buffer, so the buffer is sized for
+// the window wanted: 448 KB asked for, about 896 KB kept, about 256 KB offered. The standard for the window is
+// twice the bandwidth-delay product: a 7 MB piece of video within a second at a 15 ms round trip needs about
+// 105 KB, so about 210 KB.
+var providerRcvBuf = 448 << 10
 
 // providerWindow: the most a provider connection offers as its window (Linux). With the 1 MB buffer the kernel
 // still picked anywhere from 400 to 600 KB, and the provider sends a whole window each round trip: at 5 to 7 ms
