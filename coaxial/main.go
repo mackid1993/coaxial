@@ -528,6 +528,7 @@ type reader struct {
 	came                float64
 	written             atomic.Int64
 	cut                 func() // cuts its connection
+	tap                 bool   // the player the proxy serves itself (proxy.go): never queued here
 }
 
 func (rd *reader) signal() {
@@ -580,6 +581,7 @@ type channel struct {
 	held               bool          // the source waits for the channel's only reader to catch up (see yield)
 	heldAt             float64       // when that wait began (0: not waiting), for the log
 	moved              chan struct{} // woken when that reader took video, or a reader came or left
+	proxied            bool          // read by the ReverseProxy of its opener (proxy.go): never held
 }
 
 type mark struct {
@@ -769,8 +771,11 @@ func (ch *channel) feed(data []byte) {
 	// its channel. The only reader of a channel holds up nobody: it is not cut, and the source waits for it
 	// (see yield).
 	ch.slow = slow
-	alone := len(ch.readers) == 1
+	alone := len(ch.readers) == 1 && !ch.proxied // (the proxy's player reads at its own pace: nothing is held)
 	for rd := range ch.readers {
+		if rd.tap {
+			continue
+		}
 		if rd.n <= slow+rd.given { // (what a joiner was handed at the start is not "falling behind")
 			rd.behindAt = 0
 		} else if rd.behindAt == 0 {
@@ -1367,13 +1372,20 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 			return
 		}
 	}
-	if path == "/ts" { // relay-proxy branch: the provider's own stream goes through httputil.ReverseProxy (proxy.go)
+	// relay-proxy branch: the player that opens a /ts channel is served by httputil.ReverseProxy (proxy.go);
+	// one on a channel that is open already joins it below.
+	if path == "/ts" && !sharedTS(key) {
 		proxyLive(w, r, rt, key, sent)
 		return
 	}
 	mu.Lock()
 	ch := channels[key]
 	first := ch == nil
+	if first && path == "/ts" { // (it was let go in the meantime)
+		mu.Unlock()
+		proxyLive(w, r, rt, key, sent)
+		return
+	}
 	if first {
 		// Changing channel: the hang-up on the old one and this request arrive in either order. Channels of
 		// this provider nobody reads go now; a hang-up just behind gets 30 ms; the provider gets dropGap to see it.

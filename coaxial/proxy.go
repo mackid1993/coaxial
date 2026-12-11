@@ -1,10 +1,11 @@
 package main
 
 // relay-proxy branch: a player's live MPEG-TS (/ts) is served by net/http/httputil.ReverseProxy, one provider
-// connection per player request, passed straight through and flushed on every write. Coaxial's admission
-// (limits, one per channel, refusals) still runs first. Stream sharing is OFF here: two players on one
-// channel are two provider connections, as if each were straight at the provider. The one per channel
-// option keeps its admission meaning (refuse or replace), it just never shares a stream.
+// connection per channel, passed straight through and flushed on every write. Coaxial's admission (limits,
+// one per channel, refusals) still runs first. Sharing sits on top: what the proxy reads from the provider is
+// also fed to the channel (teeBody), so a second player on the channel joins it (ch.join, the reader write loop
+// in live) instead of opening a second provider connection. When the player that opened it hangs up while
+// others watch, the provider connection is read on into the channel until the last of them leaves.
 
 import (
 	"context"
@@ -17,6 +18,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -75,6 +77,105 @@ func (c *countBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// teeBody: the provider's stream as the proxy reads it, also handed to the channel (its ring and joiners).
+type teeBody struct {
+	io.ReadCloser
+	ch     *channel
+	once   sync.Once
+	handed atomic.Bool // read on into the channel after the opener left (Close)
+}
+
+func (t *teeBody) Read(p []byte) (int, error) {
+	n, err := t.ReadCloser.Read(p)
+	if n > 0 {
+		d := append([]byte(nil), p[:n]...) // (the proxy reuses its buffer)
+		mu.Lock()
+		if !t.ch.done {
+			t.ch.feed(d)
+		}
+		mu.Unlock()
+	}
+	return n, err
+}
+
+// Close: the proxy is done with the stream (its player left, or the stream ended). While other players are on
+// the channel the provider connection is kept and read on into the channel until the channel is let go.
+func (t *teeBody) Close() error {
+	var err error
+	t.once.Do(func() {
+		mu.Lock()
+		keep := !t.ch.done && t.ch.ctx.Err() == nil && t.ch.joiners() > 0
+		mu.Unlock()
+		if !keep {
+			err = t.ReadCloser.Close()
+			return
+		}
+		t.handed.Store(true)
+		go func() {
+			buf := make([]byte, 64<<10)
+			for {
+				if _, e := t.Read(buf); e != nil {
+					break
+				}
+				mu.Lock()
+				done := t.ch.done
+				mu.Unlock()
+				if done {
+					break
+				}
+			}
+			t.ReadCloser.Close()
+			mu.Lock()
+			t.ch.finish()
+			mu.Unlock()
+		}()
+	})
+	return err
+}
+
+// joiners: the readers fed from the channel's ring, not the proxy's own player. (mu held)
+func (ch *channel) joiners() (n int) {
+	for rd := range ch.readers {
+		if !rd.tap {
+			n++
+		}
+	}
+	return
+}
+
+// finish: a proxied channel's stream has ended: its readers are told and it is gone. (mu held)
+func (ch *channel) finish() {
+	if ch.status == 0 {
+		ch.status = 502
+	}
+	if !ch.done {
+		ch.cancel()
+		ch.done = true
+		lastDrop[ch.provider] = mono()
+	}
+	if channels[ch.key] == ch {
+		delete(channels, ch.key)
+	}
+	if ch.timer != nil {
+		ch.timer.Stop()
+		ch.timer = nil
+	}
+	ch.setReady()
+	for rd := range ch.readers {
+		if !rd.tap {
+			rd.end(false)
+		}
+	}
+}
+
+// sharedTS: whether a /ts request joins a proxied channel that is open, instead of opening one.
+func sharedTS(key string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	c := channels[key]
+	return c != nil && c.proxied && !c.done
+}
+
 var proxySeq atomic.Int64
 
 // proxyLive: the /ts path of live, after the HLS check. Admission is as before; the stream is the proxy's.
@@ -106,14 +207,15 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 		answer(w, 502, "", "")
 		return
 	}
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	// A lightweight entry where the status page, playingNow, conns (advanced.go) and drop (a replace) find it.
-	// No ring, no source goroutine: ch.cancel ends the provider connection.
-	rd := &reader{wake: make(chan struct{}, 1), who: rt.client, id: channelID(uri), port: rt.f.port, kind: "MPEG-TS", came: mono()}
+	// The provider request lives as long as the channel, not this player: ch.cancel (drop, when the last reader
+	// left) ends it. The channel is where the status page, playingNow, conns (advanced.go), drop (a replace) and
+	// joiners find it. This player is its tap reader: served by the proxy, never queued.
+	ctx, cancel := context.WithCancel(context.Background())
+	rd := &reader{wake: make(chan struct{}, 1), who: rt.client, id: channelID(uri), port: rt.f.port, kind: "MPEG-TS", came: mono(), tap: true}
 	mu.Lock()
 	if allReaders() >= readersMax {
 		mu.Unlock()
+		cancel()
 		answer(w, 503, "", "Too many readers at once.\n")
 		return
 	}
@@ -122,18 +224,33 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 		uniq = strings.Replace(key, " "+provider+" ", fmt.Sprintf(" %s #%d ", provider, proxySeq.Add(1)), 1)
 	}
 	ch := &channel{key: uniq, provider: provider, id: rd.id, owner: rt.f, readers: map[*reader]bool{rd: true},
-		ready: make(chan struct{}), asked: mono(), moved: make(chan struct{}, 1), ctx: ctx, cancel: cancel}
+		ready: make(chan struct{}), asked: mono(), moved: make(chan struct{}, 1), ctx: ctx, cancel: cancel, proxied: true}
 	channels[uniq] = ch
 	delete(holds, h) // (counted as the channel from here on)
 	mu.Unlock()
 	stampPlayed(mono())
 	var body *countBody
+	var tee *teeBody
 	started := false
+	// The player hung up while the proxy waits on the provider: with nobody else on the channel, let it go now.
+	stop := context.AfterFunc(r.Context(), func() {
+		mu.Lock()
+		if ch.joiners() == 0 {
+			ch.cancel()
+		}
+		mu.Unlock()
+	})
+	defer stop()
 	defer func() {
 		mu.Lock()
 		replaced := ch.done
-		delete(ch.readers, rd)
-		ch.drop()
+		still := ch.joiners()
+		if tee != nil && tee.handed.Load() {
+			ch.leave(rd) // (the stream is read on for the others; the last of them lets it go)
+		} else {
+			delete(ch.readers, rd)
+			ch.finish()
+		}
 		mu.Unlock()
 		stampPlayed(mono())
 		why := "the line to the player broke"
@@ -147,11 +264,11 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 		}
 		if started {
 			lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Float64("seconds", round1(mono()-rd.came)).
-				Float64("mb", mb(rd.written.Load())).Str("reason", why).Int("still_on", 0).
-				Msgf("%s left channel %s after %s, %.1f MB sent: %s (%d still on it)", rd.who, rd.id, hms(mono()-rd.came), float64(rd.written.Load())/1048576, why, 0)
+				Float64("mb", mb(rd.written.Load())).Str("reason", why).Int("still_on", still).
+				Msgf("%s left channel %s after %s, %.1f MB sent: %s (%d still on it)", rd.who, rd.id, hms(mono()-rd.came), float64(rd.written.Load())/1048576, why, still)
 		} else {
-			lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Str("reason", why).Int("still_on", 0).
-				Msgf("a reader left after %d s, before any video: %s (%d still on its channel)", int64(mono()-rd.came), why, 0)
+			lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Str("reason", why).Int("still_on", still).
+				Msgf("a reader left after %d s, before any video: %s (%d still on its channel)", int64(mono()-rd.came), why, still)
 		}
 	}()
 	rp := &httputil.ReverseProxy{
@@ -169,10 +286,18 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 		ModifyResponse: func(resp *http.Response) error {
 			if resp.StatusCode != 200 && resp.StatusCode != 206 {
 				text, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
-				return &refused{status: resp.StatusCode, kind: resp.Header.Get("Content-Type"), text: text}
+				e := &refused{status: resp.StatusCode, kind: resp.Header.Get("Content-Type"), text: text}
+				mu.Lock()
+				ch.status, ch.refusal = e.status, e
+				mu.Unlock()
+				return e
 			}
 			if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "mpegurl") {
-				return &refused{status: 502, hls: true}
+				e := &refused{status: 502, hls: true}
+				mu.Lock()
+				ch.status, ch.refusal = 502, e
+				mu.Unlock()
+				return e
 			}
 			out := passHeaders(resp.Header)
 			if out.Get("Content-Type") == "" {
@@ -183,7 +308,13 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 			out.Set("Connection", "close")
 			resp.Header = out
 			resp.StatusCode, resp.ContentLength = 200, -1
-			body = &countBody{ReadCloser: resp.Body, rd: rd}
+			mu.Lock()
+			ch.hdr = out.Clone()
+			ch.hdr.Del("Transfer-Encoding")
+			ch.hdr.Del("Connection")
+			mu.Unlock()
+			tee = &teeBody{ReadCloser: resp.Body, ch: ch}
+			body = &countBody{ReadCloser: tee, rd: rd}
 			resp.Body = body
 			started = true
 			lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Float64("first_video_s", round1(mono()-ch.asked)).
@@ -213,4 +344,11 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 		},
 	}
 	rp.ServeHTTP(w, r.WithContext(ctx))
+	if tee == nil { // (no stream: refused or failed; joiners waiting are told by finish)
+		mu.Lock()
+		if ch.status == 0 {
+			ch.status = 502
+		}
+		mu.Unlock()
+	}
 }

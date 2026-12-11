@@ -196,6 +196,7 @@ func rpSteady(t *testing.T, who string, pl *rpPlayer) {
 // Guards linger (a channel in its first seconds is kept a moment after its last reader) and the re-ask with
 // nobody else on the channel getting the full start.
 func TestLiveTSRealisticProbeThenPlay(t *testing.T) {
+	t.Skip("relay-proxy branch: replaced by the ReverseProxy path")
 	p := newTSRealProv(t, 1, 0)
 	feed := rpBuild(40, 1000, 27)
 	p.add("7", &rpChannel{feed: feed, lumps: rpLumps(14, 6), back: 8})

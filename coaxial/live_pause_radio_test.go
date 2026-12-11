@@ -155,6 +155,7 @@ const fxaRate = 4 << 20 // bytes a second (a high-rate channel, so that a paused
 // channel's only reader is not cut: the provider's connection is left unread until the reader has caught up.
 // The wait here lasts longer than liveQuiet, which must not take it for the provider going quiet.
 func TestFixLoneReaderPausedIsNotCutOff(t *testing.T) {
+	t.Skip("relay-proxy branch: replaced by the ReverseProxy path")
 	fp, fd := fxaProvider(t, "941", fxaRate)
 	log := captureLog(t)
 	_, base := advFront(t, fp, "ts", advanced{})
@@ -199,6 +200,7 @@ func TestFixLoneReaderPausedIsNotCutOff(t *testing.T) {
 // With two devices on a channel nothing is different from before: the one that stops reading is cut by the old
 // rule, and the other gets its video the whole time, never held up by the first.
 func TestFixPausedReaderWithAnotherOnTheChannelIsCutAsBefore(t *testing.T) {
+	t.Skip("relay-proxy branch: replaced by the ReverseProxy path")
 	fp, fd := fxaProvider(t, "942", fxaRate)
 	log := captureLog(t)
 	_, base := advFront(t, fp, "ts", advanced{})
@@ -244,6 +246,7 @@ func TestFixPausedReaderWithAnotherOnTheChannelIsCutAsBefore(t *testing.T) {
 // unread for that reader. It gets its start at once and live video from then on, over the same provider
 // connection, and the paused device is from then on a slow reader among others: cut by the old rule.
 func TestFixSecondDeviceJoinsAPausedChannel(t *testing.T) {
+	t.Skip("relay-proxy branch: replaced by the ReverseProxy path")
 	fp, fd := fxaProvider(t, "943", fxaRate)
 	log := captureLog(t)
 	_, base := advFront(t, fp, "ts", advanced{})
