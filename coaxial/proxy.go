@@ -291,20 +291,45 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 	// The player hung up while the proxy waits on the provider: with nobody else on the channel, let it go now.
 	// One answered that has sent no video 5 s after it was asked for is given up (leave); one not answered yet
 	// is kept for the player that asks again, as the old relay kept it.
+	// One playing past its first seconds is let go at once too: the proxy may be waiting on the provider's next
+	// bytes and would not see the player gone until then. A given-up channel leaves channels at once (drop), so
+	// the player that asks again gets a new provider connection, not the dead one.
+	var answered atomic.Bool // the provider answered the stream (before its first bytes, which set ch.hdr)
 	stop := context.AfterFunc(r.Context(), func() {
 		mu.Lock()
 		defer mu.Unlock()
-		if ch.joiners() > 0 || ch.hasBorn || ch.hdr == nil {
+		if ch.joiners() > 0 || ch.done {
+			return
+		}
+		lingered := func() { // kept a moment for the player that asks again, as leave keeps it
+			time.AfterFunc(secs(linger), func() {
+				mu.Lock()
+				if ch.joiners() == 0 && !ch.done {
+					ch.drop()
+				}
+				mu.Unlock()
+			})
+		}
+		if ch.hasBorn {
+			if mono()-ch.born >= 5 {
+				ch.drop()
+			} else {
+				lingered()
+			}
+			return
+		}
+		if ch.hdr == nil && !answered.Load() { // not answered yet: slow and dead cannot be told apart
+			lingered()
 			return
 		}
 		if mono()-ch.asked >= 5 {
-			ch.cancel()
+			ch.drop()
 			return
 		}
 		time.AfterFunc(secs(5-(mono()-ch.asked)), func() {
 			mu.Lock()
 			if ch.joiners() == 0 && !ch.hasBorn {
-				ch.cancel()
+				ch.drop()
 			}
 			mu.Unlock()
 		})
@@ -321,6 +346,9 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 			ch.finish()
 		}
 		mu.Unlock()
+		if tee != nil && !tee.handed.Load() {
+			tee.over() // (once: the stream's end is logged however the channel ended)
+		}
 		stampPlayed(mono())
 		why := "the line to the player broke"
 		switch {
@@ -369,8 +397,14 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 				return e
 			}
 			// A playlist under another content type (as tsSource found it): sent to the channel's HLS as well.
+			answered.Store(true)
 			br := bufio.NewReaderSize(resp.Body, 65536)
-			if head, _ := br.Peek(7); bytes.HasPrefix(head, []byte("#EXTM3U")) {
+			head, perr := br.Peek(7)
+			if perr != nil && len(head) == 0 { // nothing came (given up, or the provider closed it)
+				resp.Body.Close()
+				return perr
+			}
+			if bytes.HasPrefix(head, []byte("#EXTM3U")) {
 				resp.Body.Close()
 				e := &refused{status: 502, hls: true}
 				mu.Lock()
@@ -419,6 +453,10 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 				lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Int("status", e.status).
 					Msg("a channel could not be opened; the player is told why")
 				answer(w, e.status, e.kind, string(rt.f.hideLogin(e.text)))
+			case errors.As(err, &e): // another answer with no video (a 204, a 3xx not followed): 502, as before
+				lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Int("status", e.status).
+					Msg("a channel could not be opened; the player is told why")
+				answer(w, 502, "", "")
 			case wentQuiet(err) || letGo(ch): // (let go before its first video: 504, as before)
 				answer(w, 504, "", "")
 			default:
