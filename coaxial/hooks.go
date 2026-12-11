@@ -23,7 +23,18 @@ var providerDial = dialer.DialContext
 // dialProvider: what the proxy part's transports dial with (a function, so a native build can set providerDial
 // in its init, after the transports were made).
 func dialProvider(ctx context.Context, network, addr string) (net.Conn, error) {
-	return providerDial(ctx, network, addr)
+	c, err := providerDial(ctx, network, addr)
+	if err == nil && providerWindow > 0 {
+		// The window clamp set before connect (the dialer's ControlContext) only shapes the handshake: the
+		// kernel was measured offering 409 to 606 KB on such connections anyway. Set on the connected socket,
+		// it caps the window the provider is offered from then on.
+		if tc, ok := c.(*net.TCPConn); ok {
+			if raw, rerr := tc.SyscallConn(); rerr == nil {
+				raw.Control(func(fd uintptr) { clampWindow(int(fd)) })
+			}
+		}
+	}
+	return c, err
 }
 
 // lookupIPAddr: how a server name is looked up before a redirect is followed (leadsHome). In the container: the
