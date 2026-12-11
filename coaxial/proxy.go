@@ -8,6 +8,8 @@ package main
 // others watch, the provider connection is read on into the channel until the last of them leaves.
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,7 +27,10 @@ import (
 
 // followTransport: asks the provider and follows its redirects here, so a player never gets a redirect to a
 // host outside Coaxial. A redirect may not lead to this machine or a home network (guardKey, checked at dial).
-type followTransport struct{ rt http.RoundTripper }
+type followTransport struct {
+	rt  http.RoundTripper
+	ask *askLog // the provider's answer, for the log (as fetch logs it)
+}
 
 func (t followTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(req.Context())
@@ -39,6 +44,7 @@ func (t followTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil
 	}}
 	var timed atomic.Bool
+	began := time.Now()
 	tm := time.AfterFunc(connectWait+secs(headerWait), func() { timed.Store(true); cancel() })
 	resp, err := client.Do(req)
 	tm.Stop()
@@ -46,13 +52,17 @@ func (t followTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		cancel()
 		var r *refused
 		if errors.As(err, &r) {
+			t.ask.failed(r, false, time.Since(began))
 			return nil, r
 		}
 		if timed.Load() {
+			t.ask.failed(timeoutError{}, false, time.Since(began))
 			return nil, timeoutError{}
 		}
+		t.ask.failed(err, req.Context().Err() != nil && !timed.Load(), time.Since(began))
 		return nil, err
 	}
+	t.ask.answered(resp.StatusCode, time.Since(began))
 	b := &idleBody{ReadCloser: resp.Body, cancel: cancel}
 	b.wait.Store(int64(secs(liveQuiet))) // a stream that sends nothing for liveQuiet is ended, as before
 	resp.Body = b
@@ -81,13 +91,31 @@ func (c *countBody) Read(p []byte) (int, error) {
 type teeBody struct {
 	io.ReadCloser
 	ch     *channel
+	st     *streamStats // the provider's silences and the stream's end, logged as tsSource logs them
 	once   sync.Once
+	ended  sync.Once
+	last   error
 	handed atomic.Bool // read on into the channel after the opener left (Close)
+}
+
+// over: the provider's stream is over, for the log (once).
+func (t *teeBody) over() {
+	t.ended.Do(func() {
+		err := t.last
+		if err == io.EOF {
+			err = nil
+		}
+		t.st.end(t.ch.ctx, err)
+	})
 }
 
 func (t *teeBody) Read(p []byte) (int, error) {
 	n, err := t.ReadCloser.Read(p)
+	if err != nil && t.last == nil {
+		t.last = err
+	}
 	if n > 0 {
+		t.st.got(n)
 		d := append([]byte(nil), p[:n]...) // (the proxy reuses its buffer)
 		mu.Lock()
 		if !t.ch.done {
@@ -104,10 +132,13 @@ func (t *teeBody) Close() error {
 	var err error
 	t.once.Do(func() {
 		mu.Lock()
-		keep := !t.ch.done && t.ch.ctx.Err() == nil && t.ch.joiners() > 0
+		// Kept while the channel is: with others on it, or (nobody on it) for the player that asks again in
+		// its first seconds, as leave decides (proxyLive), the way the old relay kept it.
+		keep := !t.ch.done && t.ch.ctx.Err() == nil && t.last == nil
 		mu.Unlock()
 		if !keep {
 			err = t.ReadCloser.Close()
+			t.over()
 			return
 		}
 		t.handed.Store(true)
@@ -125,6 +156,7 @@ func (t *teeBody) Close() error {
 				}
 			}
 			t.ReadCloser.Close()
+			t.over()
 			mu.Lock()
 			t.ch.finish()
 			mu.Unlock()
@@ -179,7 +211,8 @@ func sharedTS(key string) bool {
 var proxySeq atomic.Int64
 
 // proxyLive: the /ts path of live, after the HLS check. Admission is as before; the stream is the proxy's.
-func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, sent http.Header) {
+// It answers true when another ask opened the channel in the meantime: the caller joins it instead.
+func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, sent http.Header) (join bool) {
 	provider, uri := rt.f.base, rt.uri
 	mu.Lock()
 	was := lastOpen[lineOf(provider, rt.f)]
@@ -192,20 +225,13 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 		if why != "" {
 			failed(w, rt.f.refusal(rt.client, want, why))
 		}
-		return
+		return false
 	}
 	defer h.release()
-	mu.Lock()
-	wait := lastDrop[provider] + dropGap - mono()
-	mu.Unlock()
-	time.Sleep(secs(math.Max(0, wait)))
-	if r.Context().Err() != nil { // the player has already moved on
-		return
-	}
 	target, err := url.Parse(provider + uri)
 	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" || target.User != nil {
 		answer(w, 502, "", "")
-		return
+		return false
 	}
 	// The provider request lives as long as the channel, not this player: ch.cancel (drop, when the last reader
 	// left) ends it. The channel is where the status page, playingNow, conns (advanced.go), drop (a replace) and
@@ -213,11 +239,16 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 	ctx, cancel := context.WithCancel(context.Background())
 	rd := &reader{wake: make(chan struct{}, 1), who: rt.client, id: channelID(uri), port: rt.f.port, kind: "MPEG-TS", came: mono(), tap: true}
 	mu.Lock()
+	if c := channels[key]; c != nil && c.proxied && !c.done { // another ask opened it in the meantime: join it
+		mu.Unlock()
+		cancel()
+		return true
+	}
 	if allReaders() >= readersMax {
 		mu.Unlock()
 		cancel()
 		answer(w, 503, "", "Too many readers at once.\n")
-		return
+		return false
 	}
 	uniq := key
 	if channels[key] != nil { // (another player on the same channel: its own connection, its own entry)
@@ -227,18 +258,56 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 		ready: make(chan struct{}), asked: mono(), moved: make(chan struct{}, 1), ctx: ctx, cancel: cancel, proxied: true}
 	channels[uniq] = ch
 	delete(holds, h) // (counted as the channel from here on)
+	// A dropped reader (too slow, or let go) has its connection cut, as the old relay's were: with nobody else
+	// on the channel by letting go of the provider's stream (the proxy then aborts the connection), else by
+	// failing its next write.
+	rc := http.NewResponseController(w)
+	rd.cut = func() { // (mu held)
+		rc.SetWriteDeadline(time.Now())
+		if ch.joiners() == 0 {
+			ch.cancel()
+		}
+	}
 	mu.Unlock()
+	// Registered before the wait for the provider (dropGap, and its answer): another ask for the channel in the
+	// meantime joins this one (sharedTS) instead of opening a second provider stream.
+	mu.Lock()
+	wait := lastDrop[provider] + dropGap - mono()
+	mu.Unlock()
+	if err := sleep(r.Context(), math.Max(0, wait)); err != nil || r.Context().Err() != nil { // the player moved on
+		mu.Lock()
+		delete(ch.readers, rd)
+		if ch.joiners() == 0 {
+			ch.finish()
+		}
+		mu.Unlock()
+		return false
+	}
+	st := newStreamStats(&askLog{kind: "stream", id: rd.id, device: rt.client, provider: rt.f.name})
 	stampPlayed(mono())
 	var body *countBody
 	var tee *teeBody
 	started := false
 	// The player hung up while the proxy waits on the provider: with nobody else on the channel, let it go now.
+	// One answered that has sent no video 5 s after it was asked for is given up (leave); one not answered yet
+	// is kept for the player that asks again, as the old relay kept it.
 	stop := context.AfterFunc(r.Context(), func() {
 		mu.Lock()
-		if ch.joiners() == 0 {
-			ch.cancel()
+		defer mu.Unlock()
+		if ch.joiners() > 0 || ch.hasBorn || ch.hdr == nil {
+			return
 		}
-		mu.Unlock()
+		if mono()-ch.asked >= 5 {
+			ch.cancel()
+			return
+		}
+		time.AfterFunc(secs(5-(mono()-ch.asked)), func() {
+			mu.Lock()
+			if ch.joiners() == 0 && !ch.hasBorn {
+				ch.cancel()
+			}
+			mu.Unlock()
+		})
 	})
 	defer stop()
 	defer func() {
@@ -272,7 +341,7 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 		}
 	}()
 	rp := &httputil.ReverseProxy{
-		Transport:     followTransport{proxyTransport},
+		Transport:     followTransport{rt: proxyTransport, ask: st.asking(false)},
 		FlushInterval: -1, // every write goes to the player at once
 		ErrorLog:      log.New(io.Discard, "", 0),
 		Rewrite: func(pr *httputil.ProxyRequest) { // (no X-Forwarded headers: Rewrite adds none unless asked)
@@ -299,6 +368,20 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 				mu.Unlock()
 				return e
 			}
+			// A playlist under another content type (as tsSource found it): sent to the channel's HLS as well.
+			br := bufio.NewReaderSize(resp.Body, 65536)
+			if head, _ := br.Peek(7); bytes.HasPrefix(head, []byte("#EXTM3U")) {
+				resp.Body.Close()
+				e := &refused{status: 502, hls: true}
+				mu.Lock()
+				ch.status, ch.refusal = 502, e
+				mu.Unlock()
+				return e
+			}
+			resp.Body = struct {
+				io.Reader
+				io.Closer
+			}{br, resp.Body}
 			out := passHeaders(resp.Header)
 			if out.Get("Content-Type") == "" {
 				out.Set("Content-Type", "video/mp2t")
@@ -313,7 +396,7 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 			ch.hdr.Del("Transfer-Encoding")
 			ch.hdr.Del("Connection")
 			mu.Unlock()
-			tee = &teeBody{ReadCloser: resp.Body, ch: ch}
+			tee = &teeBody{ReadCloser: resp.Body, ch: ch, st: st}
 			body = &countBody{ReadCloser: tee, rd: rd}
 			resp.Body = body
 			started = true
@@ -336,7 +419,7 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 				lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Int("status", e.status).
 					Msg("a channel could not be opened; the player is told why")
 				answer(w, e.status, e.kind, string(rt.f.hideLogin(e.text)))
-			case wentQuiet(err):
+			case wentQuiet(err) || letGo(ch): // (let go before its first video: 504, as before)
 				answer(w, 504, "", "")
 			default:
 				answer(w, 502, "", "")
@@ -346,9 +429,21 @@ func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, se
 	rp.ServeHTTP(w, r.WithContext(ctx))
 	if tee == nil { // (no stream: refused or failed; joiners waiting are told by finish)
 		mu.Lock()
-		if ch.status == 0 {
+		if ch.status == 0 && !ch.done {
 			ch.status = 502
 		}
+		e := ch.refusal
 		mu.Unlock()
+		if e != nil {
+			st.end(ctx, e)
+		}
 	}
+	return false
+}
+
+// letGo: the channel was let go (another channel took its place, or nobody waits for it). (mu not held)
+func letGo(ch *channel) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return ch.done || ch.ctx.Err() != nil
 }

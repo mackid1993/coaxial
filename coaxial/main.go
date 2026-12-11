@@ -1374,8 +1374,7 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 	}
 	// relay-proxy branch: the player that opens a /ts channel is served by httputil.ReverseProxy (proxy.go);
 	// one on a channel that is open already joins it below.
-	if path == "/ts" && !sharedTS(key) {
-		proxyLive(w, r, rt, key, sent)
+	if path == "/ts" && !sharedTS(key) && !proxyLive(w, r, rt, key, sent) {
 		return
 	}
 	mu.Lock()
@@ -1383,8 +1382,16 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 	first := ch == nil
 	if first && path == "/ts" { // (it was let go in the meantime)
 		mu.Unlock()
-		proxyLive(w, r, rt, key, sent)
-		return
+		if !proxyLive(w, r, rt, key, sent) {
+			return
+		}
+		mu.Lock()
+		if ch = channels[key]; ch == nil {
+			mu.Unlock()
+			answer(w, 502, "", "")
+			return
+		}
+		first = false
 	}
 	if first {
 		// Changing channel: the hang-up on the old one and this request arrive in either order. Channels of
