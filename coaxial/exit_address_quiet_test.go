@@ -331,6 +331,9 @@ func TestOwnLookUpNotMadeWhenGluetunHasNoRecordBetweenChannels(t *testing.T) {
 // quiet spell behind it: no look-up, no ping. lastPlayed was stamped only when playingNow looked.
 func TestShortStreamBetweenTwoLooksLeavesAQuietSpell(t *testing.T) {
 	g := eaStart(t, 4*time.Second, "") // (no key: Coaxial would look the address up itself)
+	oldAfter := pingAfterPlay          // (the ping waits this long after something played: pingFree)
+	pingAfterPlay = 3
+	t.Cleanup(func() { pingAfterPlay = oldAfter })
 	ch := &channel{key: "/ts eatest short", readers: map[*reader]bool{}, done: true}
 	mu.Lock()
 	channels[ch.key] = ch
