@@ -1,0 +1,216 @@
+package main
+
+// relay-proxy branch: a player's live MPEG-TS (/ts) is served by net/http/httputil.ReverseProxy, one provider
+// connection per player request, passed straight through and flushed on every write. Coaxial's admission
+// (limits, one per channel, refusals) still runs first. Stream sharing is OFF here: two players on one
+// channel are two provider connections, as if each were straight at the provider. The one per channel
+// option keeps its admission meaning (refuse or replace), it just never shares a stream.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"time"
+)
+
+// followTransport: asks the provider and follows its redirects here, so a player never gets a redirect to a
+// host outside Coaxial. A redirect may not lead to this machine or a home network (guardKey, checked at dial).
+type followTransport struct{ rt http.RoundTripper }
+
+func (t followTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(req.Context())
+	req = req.Clone(ctx)
+	req.RequestURI = "" // (set on the player's request it was copied from; a client request may not have it)
+	client := &http.Client{Transport: t.rt, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return &refused{status: 502}
+		}
+		*r = *r.WithContext(context.WithValue(r.Context(), guardKey{}, true)) // a redirect may not lead home
+		return nil
+	}}
+	var timed atomic.Bool
+	tm := time.AfterFunc(connectWait+secs(headerWait), func() { timed.Store(true); cancel() })
+	resp, err := client.Do(req)
+	tm.Stop()
+	if err != nil {
+		cancel()
+		var r *refused
+		if errors.As(err, &r) {
+			return nil, r
+		}
+		if timed.Load() {
+			return nil, timeoutError{}
+		}
+		return nil, err
+	}
+	b := &idleBody{ReadCloser: resp.Body, cancel: cancel}
+	b.wait.Store(int64(secs(liveQuiet))) // a stream that sends nothing for liveQuiet is ended, as before
+	resp.Body = b
+	return resp, nil
+}
+
+var proxyTransport http.RoundTripper = plainTransport
+
+// countBody: counts what the provider sent (and so the player was sent) and how the stream ended.
+type countBody struct {
+	io.ReadCloser
+	rd  *reader
+	eof atomic.Bool
+}
+
+func (c *countBody) Read(p []byte) (int, error) {
+	n, err := c.ReadCloser.Read(p)
+	c.rd.written.Add(int64(n))
+	if err == io.EOF {
+		c.eof.Store(true)
+	}
+	return n, err
+}
+
+var proxySeq atomic.Int64
+
+// proxyLive: the /ts path of live, after the HLS check. Admission is as before; the stream is the proxy's.
+func proxyLive(w http.ResponseWriter, r *http.Request, rt *route, key string, sent http.Header) {
+	provider, uri := rt.f.base, rt.uri
+	mu.Lock()
+	was := lastOpen[lineOf(provider, rt.f)]
+	lastOpen[lineOf(provider, rt.f)] = opened{mono(), key}
+	mu.Unlock()
+	want := what{"ch", channelID(uri)}
+	h, why := rt.f.admit(r.Context(), rt.client, want, false, key, nil)
+	if h == nil {
+		unOpen(lineOf(provider, rt.f), key, was)
+		if why != "" {
+			failed(w, rt.f.refusal(rt.client, want, why))
+		}
+		return
+	}
+	defer h.release()
+	mu.Lock()
+	wait := lastDrop[provider] + dropGap - mono()
+	mu.Unlock()
+	time.Sleep(secs(math.Max(0, wait)))
+	if r.Context().Err() != nil { // the player has already moved on
+		return
+	}
+	target, err := url.Parse(provider + uri)
+	if err != nil || (target.Scheme != "http" && target.Scheme != "https") || target.Hostname() == "" || target.User != nil {
+		answer(w, 502, "", "")
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	// A lightweight entry where the status page, playingNow, conns (advanced.go) and drop (a replace) find it.
+	// No ring, no source goroutine: ch.cancel ends the provider connection.
+	rd := &reader{wake: make(chan struct{}, 1), who: rt.client, id: channelID(uri), port: rt.f.port, kind: "MPEG-TS", came: mono()}
+	mu.Lock()
+	if allReaders() >= readersMax {
+		mu.Unlock()
+		answer(w, 503, "", "Too many readers at once.\n")
+		return
+	}
+	uniq := key
+	if channels[key] != nil { // (another player on the same channel: its own connection, its own entry)
+		uniq = strings.Replace(key, " "+provider+" ", fmt.Sprintf(" %s #%d ", provider, proxySeq.Add(1)), 1)
+	}
+	ch := &channel{key: uniq, provider: provider, id: rd.id, owner: rt.f, readers: map[*reader]bool{rd: true},
+		ready: make(chan struct{}), asked: mono(), moved: make(chan struct{}, 1), ctx: ctx, cancel: cancel}
+	channels[uniq] = ch
+	delete(holds, h) // (counted as the channel from here on)
+	mu.Unlock()
+	stampPlayed(mono())
+	var body *countBody
+	started := false
+	defer func() {
+		mu.Lock()
+		replaced := ch.done
+		delete(ch.readers, rd)
+		ch.drop()
+		mu.Unlock()
+		stampPlayed(mono())
+		why := "the line to the player broke"
+		switch {
+		case replaced && r.Context().Err() == nil:
+			why = "its connection was given to another"
+		case r.Context().Err() != nil:
+			why = "the player hung up"
+		case body != nil && body.eof.Load():
+			why = "its channel ended"
+		}
+		if started {
+			lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Float64("seconds", round1(mono()-rd.came)).
+				Float64("mb", mb(rd.written.Load())).Str("reason", why).Int("still_on", 0).
+				Msgf("%s left channel %s after %s, %.1f MB sent: %s (%d still on it)", rd.who, rd.id, hms(mono()-rd.came), float64(rd.written.Load())/1048576, why, 0)
+		} else {
+			lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Str("reason", why).Int("still_on", 0).
+				Msgf("a reader left after %d s, before any video: %s (%d still on its channel)", int64(mono()-rd.came), why, 0)
+		}
+	}()
+	rp := &httputil.ReverseProxy{
+		Transport:     followTransport{proxyTransport},
+		FlushInterval: -1, // every write goes to the player at once
+		ErrorLog:      log.New(io.Discard, "", 0),
+		Rewrite: func(pr *httputil.ProxyRequest) { // (no X-Forwarded headers: Rewrite adds none unless asked)
+			pr.Out.URL = target
+			pr.Out.Host = ""
+			pr.Out.Header = sent.Clone()
+			if pr.Out.Header.Get("User-Agent") == "" {
+				pr.Out.Header["User-Agent"] = []string{""} // no Go-http-client name
+			}
+		},
+		ModifyResponse: func(resp *http.Response) error {
+			if resp.StatusCode != 200 && resp.StatusCode != 206 {
+				text, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+				return &refused{status: resp.StatusCode, kind: resp.Header.Get("Content-Type"), text: text}
+			}
+			if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "mpegurl") {
+				return &refused{status: 502, hls: true}
+			}
+			out := passHeaders(resp.Header)
+			if out.Get("Content-Type") == "" {
+				out.Set("Content-Type", "video/mp2t")
+			}
+			// Sent as the provider sends it: not chunked, ended by closing the connection.
+			out.Set("Transfer-Encoding", "identity")
+			out.Set("Connection", "close")
+			resp.Header = out
+			resp.StatusCode, resp.ContentLength = 200, -1
+			body = &countBody{ReadCloser: resp.Body, rd: rd}
+			resp.Body = body
+			started = true
+			lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Float64("first_video_s", round1(mono()-ch.asked)).
+				Msgf("%s started channel %s (%s), first video in %.1f s", rd.who, rd.id, hostOf(provider), mono()-ch.asked)
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			var e *refused
+			switch {
+			case errors.As(err, &e) && e.hls: // the provider answered with HLS: the channel's HLS address, here
+				mu.Lock()
+				tsIsHLS[key] = true
+				mu.Unlock()
+				lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).
+					Msg("a provider answered a channel asked for as MPEG-TS with HLS; the player is sent to the channel's HLS")
+				sendOn(w, r, hlsAddress(rt.orig))
+			case r.Context().Err() != nil: // the player is gone: nobody to answer
+			case errors.As(err, &e) && e.status >= 400 && e.status < 600:
+				lg.Info().Str("device", rd.who).Str("channel", rd.id).Str("provider", rt.f.name).Int("status", e.status).
+					Msg("a channel could not be opened; the player is told why")
+				answer(w, e.status, e.kind, string(rt.f.hideLogin(e.text)))
+			case wentQuiet(err):
+				answer(w, 504, "", "")
+			default:
+				answer(w, 502, "", "")
+			}
+		},
+	}
+	rp.ServeHTTP(w, r.WithContext(ctx))
+}

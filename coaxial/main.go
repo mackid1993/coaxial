@@ -1367,6 +1367,10 @@ func live(w http.ResponseWriter, r *http.Request, rt *route, path string) {
 			return
 		}
 	}
+	if path == "/ts" { // relay-proxy branch: the provider's own stream goes through httputil.ReverseProxy (proxy.go)
+		proxyLive(w, r, rt, key, sent)
+		return
+	}
 	mu.Lock()
 	ch := channels[key]
 	first := ch == nil

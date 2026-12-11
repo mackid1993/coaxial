@@ -316,7 +316,7 @@ jobs:
 
   native-release:
     needs: [prepare, merge, native-linux, native-macos]
-    if: ${{ always() && needs.merge.result == 'success' && needs.native-linux.result == 'success' && needs.native-macos.result == 'success' }}
+    if: ${{ always() && needs.merge.result == 'success' && needs.native-linux.result == 'success' && needs.native-macos.result == 'success' && needs.prepare.outputs.tag == 'latest' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository (whole history, for the list of changes)
