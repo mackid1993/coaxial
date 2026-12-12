@@ -661,7 +661,7 @@ func (v *vpnPart) dialFor(c net.Conn) {
 			c.Close()
 			return
 		}
-		if up, err = t.net.DialContext(ctx, "tcp4", net.JoinHostPort(ip.String(), port)); err == nil {
+		if up, err = t.dialOut(ctx, kind, ip, port); err == nil {
 			break
 		}
 	}
