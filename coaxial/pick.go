@@ -28,6 +28,7 @@ type picked struct {
 
 type candidate struct {
 	name, env string
+	host      string
 	ips       []string
 }
 
@@ -102,7 +103,7 @@ func candidatesFrom(list []serverEntry, env map[string]string) []candidate {
 			out[i].ips = append(out[i].ips, s.IPs...)
 			continue
 		}
-		c.ips = append([]string(nil), s.IPs...)
+		c.host, c.ips = strings.ToLower(s.Hostname), append([]string(nil), s.IPs...)
 		at[c.env] = len(out)
 		out = append(out, c)
 	}

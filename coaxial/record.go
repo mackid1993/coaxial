@@ -35,12 +35,13 @@
 //	    by under a third, so one odd round cannot swing a server's place; about six checks (18 hours) carry it.
 //	  - A server that has never answered scores last. A server not checked for 2 days (fadeAfter) starts over
 //	    from its next check: it cannot win on old glory. Only servers measured in this check are ranked at all.
-//	  - A load figure from the VPN service, where one is published, would go here as a small term (see FOLLOW-UP).
+//	  - The load a VPN service publishes is not in the score: it only counts in the stay/move rule (LOAD, below).
 //
 // THE STAY/MOVE RULE. After every full check each server is compared with the one in use:
 //
 //		margin = the largest of  2 ms,  10% of the median of the server in use,
-//		         3 x sqrt(swing of the one in use ^2 + swing of the other ^2)
+//		         3 x sqrt(swing of the one in use ^2 + swing of the other ^2), the swing of the one in use
+//		         counted at most as the larger of the other's and 0.67 ms (a third of the 2 ms)
 //		ahead in this check = better than the one in use by more than the margin TWICE: on this check's own numbers
 //		         (both measured in the same 24 seconds, so trouble on this side of the line cancels out) and on
 //		         the smoothed scores
@@ -51,6 +52,12 @@
 //	    the swing so far, smoothed) is the measurement noise itself: where medians wander by 1 ms from check to
 //	    check, a 2 ms lead proves nothing, so the margin grows with it. A lasting step is a move, not noise: it
 //	    raises the swing by little, so a server in use that got 30 ms worse is left after 3 checks.
+//	    The swing of the one in use is held to that of the other: a server that turns erratic used to widen the
+//	    margin by itself (from 2.0 to 4.2 ms in one log, while it fell from rank 1 to 7) and so was harder to leave.
+//	  - LOAD (NordVPN publishes it, load.go): a server is also ahead when the one in use is busy (loadBusy, 50%, or
+//	    more), its own load is at most 0.4 times that (loadShare), in this check and smoothed alike, and it is not
+//	    behind by more than the margin on the two numbers above (so lost pings still come first). 17% against 18%
+//	    is nothing. A load not known for either of the two in this check changes nothing.
 //	  - A move needs the same server ahead in 3 of the last 4 counted checks (aheadNeed of aheadOf), the last one
 //	    included: at the soonest the third check in which it is ahead, 6 hours after the first. Checks are 3 hours
 //	    apart; a check asked for from the page counts only when it comes at least aheadEvery after the last one
@@ -84,10 +91,6 @@
 // cause the hopping this rule forbids. A later rule could use them if the same provider and channel had been
 // carried for some hours on two or more servers within the same days, so that the provider's own share can be
 // taken out; one server's numbers alone never show whose fault a wait was.
-//
-// FOLLOW-UP, not in this build: a load figure per server where a VPN service publishes one (NordVPN does).
-// It belongs in the score as a mild term or a tie-breaker, smoothed like the rest, fetched at most once per
-// check and only under rule 1's full gate, behind one small function per service.
 package main
 
 import (
@@ -109,6 +112,8 @@ const (
 	jitterWeight = 0.25                        // ms of score per ms of jitter
 	marginShare  = 0.10                        // a real difference is at least this share of the median of the server in use
 	marginNoise  = 3.0                         // ...and this many times the noise of the two servers compared
+	loadBusy     = 50.0                        // percent: a server in use with this load or more is busy
+	loadShare    = 0.4                         // ...and is left for one with at most this share of its load
 	aheadNeed    = 3                           // full checks, of the last aheadOf, a server must be ahead in before the VPN moves to it
 	aheadOf      = 4                           //
 	stayAtLeast  = 24 * time.Hour              // a server is kept this long before a move nobody asked for (unless it is bad)
@@ -138,6 +143,8 @@ type serverRec struct {
 	SLoss    float64  `json:"smooth_loss"`            //
 	SJitter  float64  `json:"smooth_jitter_ms"`       //
 	Swing    float64  `json:"swing_ms"`               // how far its median moves from check to check, smoothed: its noise
+	Load     float64  `json:"load,omitempty"`         // percent, as the VPN service published it at the last full check (0: not known)
+	SLoad    float64  `json:"smooth_load,omitempty"`  //
 	Lossy    int      `json:"lossy_checks,omitempty"` // checks running in which it lost 5% and 3 pings or more
 	Score    float64  `json:"score"`                  //
 	Rank     int      `json:"rank,omitempty"`         // in the last full check (1: best)
@@ -404,7 +411,7 @@ func (s *serverRec) bad() bool { return s.Lossy >= 2 }
 // side: most servers lost pings in this check, so the loss is on this side and is not counted against it.
 func (s *serverRec) take(p probeResult, now time.Time, full, side bool) {
 	if at := stampTime(s.Checked); !at.IsZero() && now.Sub(at) > fadeAfter { // too long ago: it starts over
-		s.Counted, s.Answered, s.SMedian, s.SLoss, s.SJitter, s.Swing, s.Lossy, s.Ahead = 0, 0, 0, 0, 0, 0, 0, ""
+		s.Counted, s.Answered, s.SMedian, s.SLoss, s.SJitter, s.Swing, s.SLoad, s.Lossy, s.Ahead = 0, 0, 0, 0, 0, 0, 0, 0, ""
 	}
 	s.was = s.Swing
 	if s.First == "" {
@@ -431,6 +438,11 @@ func (s *serverRec) take(p probeResult, now time.Time, full, side bool) {
 		return
 	}
 	s.Rounds++
+	if s.Load = p.Load; s.SLoad == 0 {
+		s.SLoad = s.Load
+	} else if s.Load > 0 {
+		s.SLoad = r2((1-smoothNew)*s.SLoad + smoothNew*s.Load)
+	}
 	if s.Counted == 0 {
 		s.SLoss = s.Loss
 	} else {
@@ -454,9 +466,17 @@ func (s *serverRec) take(p probeResult, now time.Time, full, side bool) {
 }
 
 // margin: how much better than cur a server must score for the difference to be real (see the rule above). The
-// swings are those from before this check, so that a step this check measured does not widen its own margin.
+// swings are those from before this check, so that a step this check measured does not widen its own margin, and
+// cur's counts no more than that of s (or a third of the tie): being erratic must not keep a server in use.
 func margin(cur, s *serverRec) float64 {
-	return math.Max(probeTieMS, math.Max(marginShare*cur.SMedian, marginNoise*math.Sqrt(cur.was*cur.was+s.was*s.was)))
+	was := math.Min(cur.was, math.Max(s.was, probeTieMS/marginNoise))
+	return math.Max(probeTieMS, math.Max(marginShare*cur.SMedian, marginNoise*math.Sqrt(was*was+s.was*s.was)))
+}
+
+// emptier: cur is busy and s has well under half its load, in the last full check and smoothed (never when a
+// load is not known).
+func emptier(s, cur *serverRec) bool {
+	return s.Load > 0 && cur.Load >= loadBusy && cur.SLoad >= loadBusy && s.Load <= loadShare*cur.Load && s.SLoad <= loadShare*cur.SLoad
 }
 
 func aheadCount(marks string) (n int) { return strings.Count(marks, "1") }
@@ -477,6 +497,9 @@ type roundVerdict struct {
 func versus(s, cur *serverRec) string {
 	if lossSteps(s.SLoss) != lossSteps(cur.SLoss) {
 		return fmt.Sprintf("%.1f%% of pings lost against %.1f%%", s.SLoss, cur.SLoss)
+	}
+	if emptier(s, cur) {
+		return fmt.Sprintf("%.0f%% load against %.0f%%", s.SLoad, cur.SLoad)
 	}
 	return fmt.Sprintf("%.1f ms against %.1f ms", s.SMedian, cur.SMedian)
 }
@@ -583,7 +606,8 @@ func (b *serverBook) roundBy(key string, got []probeResult, inUse string, since 
 		for _, s := range seen {
 			mark := "0"
 			if cur != nil && s != cur {
-				if m := margin(cur, s); raw[cur.Env]-raw[s.Env] > m && smooth(cur)-smooth(s) > m {
+				m, here, usual := margin(cur, s), raw[cur.Env]-raw[s.Env], smooth(cur)-smooth(s)
+				if here > m && usual > m || emptier(s, cur) && here >= -m && usual >= -m {
 					mark = "1"
 				}
 			}

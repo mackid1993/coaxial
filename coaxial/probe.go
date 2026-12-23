@@ -47,15 +47,16 @@ var switchWait = 45 * time.Second
 // probeResult: one server, as pinged in the last round.
 type probeResult struct {
 	Name   string  `json:"name"`
-	Loss   float64 `json:"loss"`      // percent of the pings that got no answer
-	Median float64 `json:"median_ms"` // the middle answer time
-	Jitter float64 `json:"jitter_ms"` // how much the answer times spread
-	Floor  float64 `json:"floor_ms"`  // the lowest answer time over the last day: the distance
-	Busy   float64 `json:"busy_ms"`   // median minus floor: time spent waiting at a busy server
-	Bad    bool    `json:"bad"`       // lost pings this round and the round before
-	Score  float64 `json:"score"`     // its score in the record of the servers (record.go; lower is better)
-	Rank   int     `json:"rank"`      // ...and its place by it among the servers of the last check
-	Smooth float64 `json:"smooth_ms"` // ...and its answer time smoothed over the checks
+	Loss   float64 `json:"loss"`           // percent of the pings that got no answer
+	Median float64 `json:"median_ms"`      // the middle answer time
+	Jitter float64 `json:"jitter_ms"`      // how much the answer times spread
+	Floor  float64 `json:"floor_ms"`       // the lowest answer time over the last day: the distance
+	Busy   float64 `json:"busy_ms"`        // median minus floor: time spent waiting at a busy server
+	Bad    bool    `json:"bad"`            // lost pings this round and the round before
+	Score  float64 `json:"score"`          // its score in the record of the servers (record.go; lower is better)
+	Rank   int     `json:"rank"`           // ...and its place by it among the servers of the last check
+	Smooth float64 `json:"smooth_ms"`      // ...and its answer time smoothed over the checks
+	Load   float64 `json:"load,omitempty"` // percent, as the VPN service publishes it (load.go; 0: not known)
 	env    string
 	lossy  bool
 }
@@ -122,12 +123,15 @@ func outsideInterface() string {
 // tunnel. Only outgoing pings that carry gluetun's own mark are let out, and only on the container's way out;
 // their answers come back under gluetun's own rule for answers. Nothing else changes. gluetun may set its
 // rules again when it restarts, so this is checked before every round.
-var allowPings = func() error {
+var allowPings = func() error { return allowOut("-p", "icmp", "--icmp-type", "echo-request") }
+
+// allowOut lets packets with gluetun's own mark that match out on the container's way out (see allowPings).
+func allowOut(match ...string) error {
 	dev := outsideInterface()
 	if dev == "" {
 		return errors.New("the container's way out was not found")
 	}
-	rule := []string{"OUTPUT", "-o", dev, "-p", "icmp", "--icmp-type", "echo-request", "-m", "mark", "--mark", fmt.Sprintf("%#x", probeMark), "-j", "ACCEPT"}
+	rule := append(append([]string{"OUTPUT", "-o", dev}, match...), "-m", "mark", "--mark", fmt.Sprintf("%#x", probeMark), "-j", "ACCEPT")
 	for _, bin := range []string{"iptables", "iptables-legacy"} {
 		out, err := exec.Command(bin, "-S", "OUTPUT").Output()
 		if err != nil || !strings.Contains(string(out), "-P OUTPUT DROP") {
@@ -347,6 +351,9 @@ func (l *launcher) probeRound(all bool) {
 		return
 	}
 	took, now := time.Since(began), time.Now()
+	if all {
+		addLoads(got, cands, env, quietRound)
+	}
 	l.mu.Lock()
 	b := l.bookL(env["VPN_SERVICE_PROVIDER"])
 	v := b.roundBy(key, got, inUse, l.pickSince(key), skip, now, all, byPage)
