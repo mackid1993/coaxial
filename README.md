@@ -569,6 +569,9 @@ leave both server boxes empty, coaxial chooses the server for you. It does not d
   times spread (jitter), its lowest answer time over the last day (its distance), and how far the middle answer sits
   above that lowest one (time spent waiting at a busy server). A server that lost 5% or more, and at least 3 pings,
   in two rounds running counts as bad.
+- **The load, on NordVPN.** NordVPN publishes how busy each of its servers is, in percent. coaxial reads that from
+  `api.nordvpn.com` once per check, right after the pings and also outside the tunnel, and never while something
+  plays. If it cannot be read, the check goes by the pings alone. The load is not part of the score or the rank.
 - **The record.** What every check found is kept in `gluetun/servers-<service>.json` in the mounted folder (for
   example `servers-nordvpn.json`): every server checked in the last 30 days (one not seen for 30 days leaves the
   record, unless it is a chosen server), with its last check, its values smoothed over
@@ -595,9 +598,11 @@ leave both server boxes empty, coaxial chooses the server for you. It does not d
     check: that loss is your own line, so in that check no server counts as better for losing fewer pings, and the
     one in use is not counted as losing pings.
   - When another server has been *clearly* better in 3 of the last 4 checks, the last one included, and the one in
-    use has been in use for a day. Clearly better means by more than a margin, both on that check's own numbers and
+    use has been in use for a day. On NordVPN a server is also better when yours has a load of 50% or more and the
+    other at most 0.4 times that, with pings no worse beyond the margin below. Otherwise clearly better means by more than a margin, both on that check's own numbers and
     on the smoothed scores. The margin is the largest of 2 ms, a tenth of your server's answer time, and three
-    times how much the two servers' own numbers wander from check to check. So where every server answers in about
+    times how much the two servers' own numbers wander from check to check (yours counts for no more than the
+    other's, or 0.67 ms, so a server that turns erratic is not harder to leave). So where every server answers in about
     5 ms, a server 3 ms closer check after check is moved to, and one that is 1 ms closer, or closer every other
     check, never is. A server in use that gets 30 ms worse for good is left after 3 checks (a day after it was
     chosen at the soonest); a lasting step is not taken for noise.
